@@ -4,17 +4,18 @@
 [![rank](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-{description}
+A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 194 pre-token protocols by an implied token value built from the snapshot's own figures — each category's multiple is the median market-cap/TVL of its tokenised peers, shrunk toward the global median — and serves a static dashboard with the ranked board, a detail view per protocol showing the model's arithmetic line by line, a concrete farm plan for every row, and the live-token peers the multiples are read from.
 
 ## Run it
 
 ```sh
-{run}
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.json>
+# then open out/dashboard/index.html in a browser (it loads ../data.js; no network needed)
 ```
 
 ---
 
-<sub>Entered on [make.fun](https://make.fun/?ref={referral_code}&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
+<sub>Entered on [make.fun](https://make.fun/?ref=r4ps8fd3&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
 
 ## The model
 

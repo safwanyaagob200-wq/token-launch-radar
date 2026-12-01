@@ -104,6 +104,17 @@
     return '<th class="' + (cls || '') + (sortedNow ? ' sorted' : '') + '" data-sort="' + key + '">' + label + (sortedNow ? (state.dir === -1 ? ' ↓' : ' ↑') : '') + '</th>';
   }
 
+  function spotlight() {
+    var plain = !state.q && state.category === 'all' && state.chain === 'all' && !state.watchOnly;
+    if (!plain || state.tab !== 'board') return '';
+    return '<div class="spot">' + D.rows.slice(0, 3).map(function (r) {
+      return '<div class="card" data-slug="' + esc(r.slug) + '"><span class="rk">Rank #' + r.rank + ' on the board</span>' +
+        '<span class="nm">' + esc(r.name) + '</span><span class="cat">' + esc(r.category || 'Uncategorised') + ' &middot; ' + esc(r.chains[0] || '') + (r.chains.length > 1 ? ' +' + (r.chains.length - 1) + ' chains' : '') + '</span>' +
+        '<div class="val num">' + usd(r.implied_value_usd) + '</div>' +
+        '<div class="meta">TVL ' + usd(r.tvl_usd) + ' &middot; 7d ' + pct(r.change_7d) + ' &middot; no token for ' + ageFmt(r.age_days) + '</div></div>';
+    }).join('') + '</div>';
+  }
+
   function boardTable(rows) {
     if (rows.length === 0) return '<div class="empty">No protocol matches those filters. Loosen one and the radar sweeps again.</div>';
     var show = rows.slice(0, state.shown);
@@ -165,7 +176,7 @@
       '<button class="close" id="close" aria-label="Close">x</button>' +
       '<h2>' + esc(r.name) + (r.watchlist ? '<span class="watch">WATCHLIST</span>' : '') + '</h2>' +
       '<p class="sub">' + esc(r.slug) + ' &middot; ' + esc(r.category || 'Uncategorised') + ' &middot; ' + esc(r.chains.join(', ') || 'chain unlisted') + '</p>' +
-      '<div class="big-value"><small>Implied token value — rank #' + r.rank + ' of ' + D.board_size + '</small>' + usd(r.implied_value_usd) + '</div>' +
+      '<div class="big-value"><small>Implied token value — rank #' + r.rank + ' of ' + D.board_size + ' (top ' + Math.max(1, Math.round(100 * r.rank / D.board_size)) + '%)</small>' + usd(r.implied_value_usd) + '</div>' +
       '<div class="kv"><span>Total value locked</span><b>' + usd(r.tvl_usd) + '</b>' +
       '<span>TVL change, 7 days</span><b>' + pct(r.change_7d) + '</b>' +
       '<span>Running with no token</span><b>' + ageFmt(r.age_days) + (r.listed_at ? ' (tracked since ' + esc(r.listed_at) + ')' : '') + '</b>' +
@@ -185,7 +196,7 @@
 
   function render() {
     var rows = state.tab === 'board' ? sorted(filtered()) : [];
-    app.innerHTML = header() + toolbar() + '<div id="table">' + (state.tab === 'board' ? boardTable(rows) : liveTable()) + '</div>' + modelNotes();
+    app.innerHTML = header() + toolbar() + '<div id="table">' + (state.tab === 'board' ? spotlight() + boardTable(rows) : liveTable()) + '</div>' + modelNotes();
     app.setAttribute('aria-busy', 'false');
     var count = document.getElementById('count');
     if (count) count.textContent = state.tab === 'board' ? rows.length + ' of ' + D.board_size + ' protocols' : D.live_size + ' live peers';
@@ -224,9 +235,9 @@
     });
     var more = document.getElementById('more');
     if (more) more.addEventListener('click', function () { state.shown += PAGE * 2; render(); });
-    document.querySelectorAll('tbody tr[data-slug]').forEach(function (tr) {
-      tr.addEventListener('click', function () {
-        state.selected = tr.getAttribute('data-slug');
+    document.querySelectorAll('[data-slug]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        state.selected = el.getAttribute('data-slug');
         history.replaceState(null, '', '#p=' + state.selected);
         render();
       });
