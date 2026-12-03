@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 194 pre-token protocols by an implied token value built from the snapshot's own figures — each category's multiple is the median market-cap/TVL of its tokenised peers, shrunk toward the global median — and serves a static dashboard with the ranked board, a detail view per protocol showing the model's arithmetic line by line, a concrete farm plan for every row, and the live-token peers the multiples are read from.
+A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 198 pre-token protocols by an implied token value fitted and held-out-tested on the snapshot's own priced peers — and, for every row, adds the odds the token launches, a costed farm verdict with a net-per-hour figure, and integrity flags read from the row's own record. Every one of the 758 protocols is accounted for: ranked, already carrying a token, or set aside with the reason named.
 
 ## Run it
 
@@ -19,38 +19,103 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.js
 
 ## The model
 
-`implied = TVL x category multiple x growth x maturity x breadth`
+`implied = TVL x global multiple x growth x maturity x breadth`
 
-- **Category multiple** — what the market already pays for a dollar of TVL in
-  the protocol's category: the median market-cap/TVL of the snapshot's own
-  tokenised protocols in that category, shrunk toward the global median by
-  the peer count so a thin category borrows the market's average.
-- **Growth** — the 7-day TVL change, clamped to [-50%, +100%], weighted 0.35.
-- **Maturity** — up to +30% for a four-year record of running with no token.
-- **Breadth** — +3% per extra chain, five at most. Capped at 3x TVL.
+- **Global multiple** — what the market already pays for a dollar of TVL:
+  the median market-cap/TVL of the snapshot's 128 priced peers, x0.214.
+  Radar-2 priced each category by its own median multiple; the held-out
+  tests below rejected that form, so category medians now print on the
+  dashboard as context only.
+- **Growth** — the 7-day TVL change, clamped to [-50%, +100%], weighted
+  0.35 — a weight fitted on the priced peers by grid search, not asserted.
+- **Maturity** — up to +30% for a four-year record of running with no
+  token, pro-rated; a row with no age on record gets the board median's age.
+- **Breadth** — +3% per extra chain, five at most. Capped at 3x TVL,
+  floored at $1,000.
 
-The board ranks every rankable pre-token protocol in the snapshot (194 rows:
-the 40-protocol watchlist in full, plus every early protocol below the
-floor). Wrapped, staked and bridged products of tokens that already trade
-are set aside with the live tokens — their value already trades in
-substance. One function scores every row; no name is special-cased, and the
-dashboard's detail view shows each row's own five inputs and the arithmetic.
+A protocol counts as pre-token when its record carries no CoinGecko id and
+no symbol — the same test that defines the house watchlist, which is why
+the board carries all 40 watchlist protocols, including the ones whose
+names look like tickers (R25, USDD); radar-2's extra name test silently
+dropped four rankable rows. Wrapped, staked and bridged products of tokens
+that already trade are set aside with the live tokens — their value
+already trades in substance. One function scores every row; no name is
+special-cased, and the dashboard's detail view shows each row's own inputs
+and the arithmetic.
+
+## Held-out validation — tested twice, both directions
+
+The 128 priced peers are the only protocols whose token value is known, so
+they are the only ground truth the model can be tested against. They were
+split in two by a hash of the slug (59 / 69 peers); each form was fitted on
+one half and measured on the other by median |log10 error| against the
+peers' actual market caps, then the swap was repeated:
+
+| Fitted on | Tested on | Baseline: TVL x median | Per-category multiples (radar-2) | Shipped form |
+|---|---|---|---|---|
+| half A | half B (69 peers) | 0.622 | 0.661 | **0.542** |
+| half B | half A (59 peers) | 0.708 | 0.758 | **0.703** |
+
+The per-category form lost to one market-wide median in both directions —
+medians fitted on a handful of peers do not travel — so it no longer
+prices the board, and the shipped form beat the baseline in both
+directions. The board is then priced with the same forms fitted on all 128
+peers. The entry computes these numbers itself on every run and renders
+them into the dashboard's validation panel from the same data, so the
+published figures cannot drift from the code.
+
+## Launch odds
+
+55% of the snapshot's 758 protocols already record a token. Each row's
+odds refine that base rate through its category, its TVL band inside the
+category, and its age band inside that, every cell shrunk toward its
+parent by the cell's size, so a thin cell borrows its parent's rate rather
+than inventing one. Expected value is implied value x odds; the board
+stays ordered by implied value.
+
+## Farm verdicts
+
+Each row keeps its per-category farm playbook, now with the plan totalled:
+gas at each chain's midpoint rate over the plan's transactions, the
+campaign's hours, and the capital the plan holds (held, not spent). A
+launch is assumed to give 5% of its value to the farmer pool and one
+prepared wallet an expected 1/5,000 of that pool — an assumption, stated
+on the dashboard so a reader can redo the sum. FARM when the expected
+value is at least 3x the spend and the net clears $5 an hour; SKIP when
+the expected value does not cover the spend; MARGINAL between. On this
+snapshot: 43 FARM, 76 MARGINAL, 79 SKIP.
+
+## Integrity flags
+
+Every row is checked against its own record: a TVL spike of 40% or more in
+7 days, no age on record, no 7-day data, a single chain, no category,
+fewer than four priced peers in its category, or a value that hit the 3x
+cap. Flags show as a count on the board, a strip with explanations in the
+detail view, and a "clean data only" filter — 26 of the 198 rows are
+flag-free on this snapshot.
 
 ## The dashboard
 
-A static page with no network calls: the ranked board (sortable, filterable
-by category, chain and watchlist, full-text search), a detail drawer per
-protocol with the model line by line and a concrete farm plan (actions with
-costs and times, by category playbook and chain fee profile), and a
-live-peers view showing the tokenised protocols the multiples are read from.
+A static page with no network calls: the ranked board (sortable by implied
+value, odds and net-per-hour; filterable by category, chain, watchlist,
+verdict and clean data; full-text search), top-3 spotlight cards, a detail
+drawer per protocol with the odds, the model's arithmetic line by line,
+the integrity strip, the verdict's costing and a concrete farm plan, a
+live-peers view showing the tokenised protocols the model is fitted on, a
+"Model & validation" panel publishing the held-out tests, and a ledger tab
+accounting for all 758 protocols with their dispositions and reasons.
 
 ## Layout
 
 - `main.ts` — the entry program: snapshot in, board.json + data.js +
-  dashboard + screenshots + dossier.json out.
-- `lib/model.ts` — the valuation model, farm plans and gate self-check.
+  dashboard + screenshots + dossier.json out; it also runs the gate
+  self-check over the board and the universe ledger.
+- `lib/model.ts` — the valuation model, the held-out validation, launch
+  odds, integrity flags, the costed farm playbooks and verdicts, the
+  full-universe ledger and the gate self-check.
 - `dashboard/` — the page (index.html, app.css, app.js).
-- `screenshots/` — the board, a detail view and the watchlist filter.
+- `screenshots/` — the board, a detail view, the clean-FARM filter and the
+  validation panel.
 - `vendor/makefun-board.ts` — the kit's dossier library, byte for byte.
 - `.makefun/owner.json` — wallet claim file (@safwan-yaagob).
 
