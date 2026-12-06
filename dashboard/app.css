@@ -93,6 +93,7 @@ tbody td { padding: 8px 10px; border-bottom: 1px solid rgba(30,42,63,.55); verti
 tbody tr { cursor: pointer; }
 tbody tr:hover { background: rgba(61,255,158,.045); }
 td.rank { color: var(--faint); width: 44px; }
+td.rank .rng { display: block; font-size: 10.5px; color: var(--faint); opacity: .75; white-space: nowrap; }
 td .nm { font-weight: 600; }
 td .slug { color: var(--faint); font-size: 12px; display: block; }
 td.n { text-align: right; white-space: nowrap; }

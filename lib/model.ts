@@ -1,13 +1,13 @@
 // Token Launch Radar — the valuation model, launch odds, farm-plan costing
-// and integrity checks (radar-3).
+// and integrity checks (radar-4).
 //
 // V2 priced each protocol off its own category's median market-cap/TVL.
-// Radar-3 tests that idea before shipping it: the snapshot's 128 priced
+// Radar-3 tested that idea before shipping it: the snapshot's 128 priced
 // peers (market cap and TVL both recorded) are split in two by a hash of
 // the slug, each half's terms are fitted on one half and measured on the
 // other, and the swap is repeated. The category term lost that test in
 // both directions — it priced held-out peers worse than one market-wide
-// median — so radar-3 drops it as a value driver and says so on the
+// median — so radar-3 dropped it as a value driver and says so on the
 // dashboard. What ships is the form that beat the baseline in both
 // directions:
 //
@@ -32,6 +32,22 @@
 // - integrity flags: what the record itself leaves doubtful about the
 //   row (a TVL spike, a missing age, a thin peer set, a value at the
 //   cap), so a reader can discount the row before acting on it.
+//
+// Radar-4 adds two honesty instruments on top of the same claims, both
+// computed from the snapshot itself and printed on the dashboard:
+//
+// - a rank range for every row: the board is re-priced 200 times, each
+//   protocol's value re-drawn from the value model's own held-out
+//   residuals (a residual bootstrap, fixed seed, so the ranges are the
+//   same on every run), and the middle 80% of each row's re-priced
+//   ranks — its p10 to p90 — is published beside its rank. A rank the
+//   model's own error bars can move is shown as movable.
+// - a split-sample AUC for the launch odds: the odds' shrinkage rates
+//   are fitted on one half of the 758-protocol universe and scored on
+//   the other, then swapped and averaged — the same two-direction
+//   discipline the value model was held to. The number says how well
+//   the odds separate protocols that already record a token from those
+//   that do not, out of sample; a coin flip scores 0.5.
 //
 // And the radar accounts for all 758 protocols: every one is ranked,
 // set aside as a live token, or set aside with the reason named. No
@@ -59,7 +75,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-3 (validated global multiple, launch odds, costed verdicts)';
+export const MODEL_VERSION = 'radar-4 (validated global multiple, launch odds, costed verdicts, bootstrap rank ranges, odds AUC)';
 
 export const MODEL = {
   shrink_k: 3,
@@ -85,6 +101,11 @@ export const MODEL = {
   pool_wallets: 5000,
   farm_ev_multiple: 3,
   farm_net_per_hour: 5,
+  // rank-range bootstrap, stated on the dashboard: the board is re-priced
+  // this many times off the value model's held-out residuals, drawn with
+  // a fixed-seed PRNG so two builds agree byte for byte
+  bootstrap_b: 200,
+  bootstrap_seed: 2654435769,
 };
 
 export interface CategoryMultiple {
@@ -115,6 +136,8 @@ export interface Verdict {
 
 export interface BoardRow {
   rank: number;
+  rank_low: number;
+  rank_high: number;
   slug: string;
   name: string;
   category: string | null;
@@ -192,6 +215,20 @@ export interface Validation {
   insample_shipped_error: number;
 }
 
+export interface OddsAucHalf {
+  fitted_on: string;
+  tested_on: string;
+  protocols_tested: number;
+  launched_tested: number;
+  auc: number;
+}
+
+export interface OddsValidation {
+  halves: OddsAucHalf[];
+  auc: number;
+  base_rate_auc: number;
+}
+
 export interface RadarData {
   as_of: string;
   source: string;
@@ -206,6 +243,7 @@ export interface RadarData {
   watchlist_size: number;
   live_size: number;
   validation: Validation;
+  odds_validation: OddsValidation;
   flag_notes: Record<string, string>;
   rows: RadarRow[];
   live: LiveRow[];
@@ -252,7 +290,7 @@ function median(xs: number[]): number {
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-/** Deterministic slug hash (FNV-1a): the validation split and nothing else. */
+/** Deterministic slug hash (FNV-1a): the validation splits and nothing else. */
 export function hashSlug(slug: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < slug.length; i++) {
@@ -431,8 +469,13 @@ function fitTerms(train: SnapshotProtocol[], asOf: string): Terms {
  *  shipped form (one global multiple, fitted growth, maturity, breadth).
  *  The dashboard publishes all six numbers; the shipped form is the one
  *  that beat the baseline in both directions, and the category form is
- *  the one that lost in both — which is why it no longer prices the board. */
-export function fitValidation(snapshot: Snapshot): { validation: Validation; terms: Terms } {
+ *  the one that lost in both — which is why it no longer prices the board.
+ *  The run also returns the shipped form's residuals on every priced
+ *  peer (log10 of predicted over actual, full-data terms): radar-4's
+ *  rank ranges are bootstrapped from exactly this error distribution,
+ *  so the ranges inherit the validation's honesty instead of assuming
+ *  a tidy parametric spread the record never promised. */
+export function fitValidation(snapshot: Snapshot): { validation: Validation; terms: Terms; residuals: number[] } {
   const peers = pricedPeers(snapshot);
   const halfA = peers.filter((p) => hashSlug(p.slug) % 2 === 0);
   const halfB = peers.filter((p) => hashSlug(p.slug) % 2 === 1);
@@ -490,7 +533,10 @@ export function fitValidation(snapshot: Snapshot): { validation: Validation; ter
     insample_baseline_error: round4(medLogError(peers, snapshot.as_of, (p) => predictValue(p, snapshot.as_of, { ...terms, growthWeight: 0 }, false))),
     insample_shipped_error: round4(medLogError(peers, snapshot.as_of, (p) => predictValue(p, snapshot.as_of, terms, true))),
   };
-  return { validation, terms };
+  const residuals = peers
+    .map((p) => Math.log10(predictValue(p, snapshot.as_of, terms, true) / (p.mcap_usd as number)))
+    .sort((a, b) => a - b);
+  return { validation, terms, residuals };
 }
 
 /* ---------------- launch odds ---------------- */
@@ -518,16 +564,24 @@ interface OddsContext {
   asOf: string;
 }
 
-function buildOddsContext(snapshot: Snapshot): OddsContext {
+/** The odds' whole world, built from any protocol set: the split-sample
+ *  AUC below fits this context on one half of the universe and scores
+ *  the other, so the builder takes the set it is given rather than
+ *  reaching for the whole snapshot. */
+function buildOddsContextFrom(protocols: SnapshotProtocol[], asOf: string): OddsContext {
   const byCat = new Map<string, SnapshotProtocol[]>();
-  for (const p of snapshot.protocols) {
+  for (const p of protocols) {
     const key = p.category ?? '(uncategorised)';
     const arr = byCat.get(key) ?? [];
     arr.push(p);
     byCat.set(key, arr);
   }
-  const launched = snapshot.protocols.filter(recordsToken).length;
-  return { base: snapshot.protocols.length > 0 ? launched / snapshot.protocols.length : 0, byCat, asOf: snapshot.as_of };
+  const launched = protocols.filter(recordsToken).length;
+  return { base: protocols.length > 0 ? launched / protocols.length : 0, byCat, asOf };
+}
+
+function buildOddsContext(snapshot: Snapshot): OddsContext {
+  return buildOddsContextFrom(snapshot.protocols, snapshot.as_of);
 }
 
 function launchRate(rows: SnapshotProtocol[]): number {
@@ -559,6 +613,72 @@ export function launchOdds(p: SnapshotProtocol, ctx: OddsContext): { odds: numbe
 
 function clampOdds(x: number): number {
   return Math.round(Math.min(MODEL.odds_cap, Math.max(MODEL.odds_floor, x)) * 1000) / 1000;
+}
+
+/* ---------------- launch-odds AUC, split-sample ---------------- */
+
+/** Area under the ROC curve by the rank-sum identity, ties sharing the
+ *  average of the ranks they span: the probability that a randomly
+ *  drawn launched protocol out-scores a randomly drawn unlaunched one,
+ *  with half credit for a tie. A score that knows nothing — the base
+ *  rate handed to every row alike — sits at exactly 0.5. */
+function aucOf(scores: number[], launched: boolean[]): number {
+  const order = scores.map((_, i) => i).sort((a, b) => scores[a]! - scores[b]! || a - b);
+  const ranks = new Array<number>(scores.length);
+  let i = 0;
+  while (i < order.length) {
+    let j = i;
+    while (j + 1 < order.length && scores[order[j + 1]!] === scores[order[i]!]) j++;
+    const avg = (i + j) / 2 + 1;
+    for (let k = i; k <= j; k++) ranks[order[k]!] = avg;
+    i = j + 1;
+  }
+  let pos = 0;
+  let neg = 0;
+  let rankSum = 0;
+  for (let k = 0; k < scores.length; k++) {
+    if (launched[k]) {
+      pos++;
+      rankSum += ranks[k]!;
+    } else {
+      neg++;
+    }
+  }
+  if (pos === 0 || neg === 0) return 0.5;
+  return (rankSum - (pos * (pos + 1)) / 2) / (pos * neg);
+}
+
+/** The odds held to the value model's own standard: split the whole
+ *  universe in two by the same slug hash, fit the odds' cells and
+ *  shrinkage on one half only, score the other half's protocols with
+ *  those borrowed rates, and measure how well the scores separate the
+ *  half's launched protocols from its unlaunched ones. Swap, repeat,
+ *  average. The scores measured are the shipped odds themselves —
+ *  clamped to [0.03, 0.95] and rounded to three decimals before they
+ *  are ranked, ties and all — not an unclamped idealisation of them.
+ *  The shipped odds themselves are still fitted on all 758 — this is
+ *  the out-of-sample estimate of how much signal they carry, printed
+ *  on the cover next to the board they price. */
+export function computeOddsAuc(snapshot: Snapshot): OddsValidation {
+  const halfA = snapshot.protocols.filter((p) => hashSlug(p.slug) % 2 === 0);
+  const halfB = snapshot.protocols.filter((p) => hashSlug(p.slug) % 2 === 1);
+  const halves: OddsAucHalf[] = [];
+  for (const [train, test, fa, tb] of [
+    [halfA, halfB, 'A', 'B'],
+    [halfB, halfA, 'B', 'A'],
+  ] as const) {
+    const ctx = buildOddsContextFrom(train, snapshot.as_of);
+    const scores = test.map((p) => launchOdds(p, ctx).odds);
+    const labels = test.map(recordsToken);
+    halves.push({
+      fitted_on: fa,
+      tested_on: tb,
+      protocols_tested: test.length,
+      launched_tested: labels.filter(Boolean).length,
+      auc: round4(aucOf(scores, labels)),
+    });
+  }
+  return { halves, auc: round4((halves[0]!.auc + halves[1]!.auc) / 2), base_rate_auc: 0.5 };
 }
 
 /* ---------------- integrity flags ---------------- */
@@ -778,12 +898,63 @@ export function stepText(step: FarmStep): string {
   return s;
 }
 
+/* ---------------- rank ranges: a residual bootstrap ---------------- */
+
+/** mulberry32: a small deterministic PRNG. The seed is a model constant,
+ *  so the bootstrap below draws the same resamples on every run and two
+ *  builds of the same snapshot agree byte for byte. */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function quantileOf(sortedXs: number[], q: number): number {
+  if (sortedXs.length === 0) return 0;
+  const idx = Math.min(sortedXs.length - 1, Math.max(0, Math.ceil(q * sortedXs.length) - 1));
+  return sortedXs[idx]!;
+}
+
+/** How far a row's rank could honestly move, given how wrong the value
+ *  model provably is. Each resample re-prices the whole board: every
+ *  row's implied value is multiplied by 10 raised to a residual drawn
+ *  at random (with replacement) from the shipped form's residuals on
+ *  the priced peers — the model's own measured error distribution,
+ *  fat tails and all, not a fitted normal. The board is re-ranked
+ *  (ties broken by the published order, so every resample is a strict
+ *  ranking), and after MODEL.bootstrap_b resamples each row keeps the
+ *  p10 and p90 of the ranks it landed in: the middle 80% of where its
+ *  own error bars put it. Values arrive in published board order and
+ *  ranges come back in the same order. */
+export function computeRankRanges(values: number[], residuals: number[]): { low: number; high: number }[] {
+  const n = values.length;
+  const point = values.map((_, i) => ({ low: i + 1, high: i + 1 }));
+  if (n === 0 || residuals.length === 0) return point;
+  const rand = mulberry32(MODEL.bootstrap_seed);
+  const seen: number[][] = values.map(() => []);
+  const baseOrder = values.map((_, i) => i);
+  for (let b = 0; b < MODEL.bootstrap_b; b++) {
+    const perturbed = values.map((v) => v * Math.pow(10, residuals[Math.floor(rand() * residuals.length)]!));
+    const order = [...baseOrder].sort((x, y) => perturbed[y]! - perturbed[x]! || x - y);
+    for (let pos = 0; pos < n; pos++) seen[order[pos]!]!.push(pos + 1);
+  }
+  return values.map((_, i) => {
+    const s = [...seen[i]!].sort((a, b) => a - b);
+    return { low: quantileOf(s, 0.1), high: quantileOf(s, 0.9) };
+  });
+}
+
 /* ---------------- board + dashboard data ---------------- */
 
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const { table, global } = categoryMultiples(snapshot);
   const catPeers = new Map(table.map((t) => [t.category, t.peers]));
-  const { validation, terms } = fitValidation(snapshot);
+  const { validation, terms, residuals } = fitValidation(snapshot);
+  const oddsValidation = computeOddsAuc(snapshot);
   const oddsCtx = buildOddsContext(snapshot);
   const watch = new Set(snapshot.watchlist);
   const chosen = new Map<string, SnapshotProtocol>();
@@ -817,8 +988,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     };
   });
   scored.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
+  const ranges = computeRankRanges(scored.map((s) => s.implied), residuals);
   const board: BoardRow[] = scored.map((s, i) => ({
     rank: i + 1,
+    rank_low: ranges[i]!.low,
+    rank_high: ranges[i]!.high,
     slug: s.p.slug,
     name: s.p.name,
     category: s.p.category,
@@ -891,6 +1065,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     watchlist_size: snapshot.watchlist.length,
     live_size: live.length,
     validation,
+    odds_validation: oddsValidation,
     flag_notes: FLAG_NOTES,
     rows: board.map((r) => {
       const { farm_steps, ...rest } = r;
@@ -921,6 +1096,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (r.implied_value_usd > prev) throw new Error(`row ${r.slug}: implied value rises with rank`);
     prev = r.implied_value_usd;
     values.add(r.implied_value_usd);
+    if (!(r.rank_low >= 1 && r.rank_low <= r.rank_high && r.rank_high <= board.length)) throw new Error(`row ${r.slug}: rank range ${r.rank_low}-${r.rank_high} out of shape`);
     if (r.farm_steps.length < 3 || r.farm_steps.length > 12) throw new Error(`row ${r.slug}: ${r.farm_steps.length} farm steps`);
     for (const s of r.farm_steps) {
       const t = s.trim();

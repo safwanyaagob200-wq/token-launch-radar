@@ -1,7 +1,9 @@
 // Token Launch Radar — the entry program (Node 22, standard library only).
 //
 // Reads the sealed snapshot (/input/snapshot.json, or --input <file|dir>),
-// scores every pre-token protocol with lib/model.ts, writes the ranked board
+// scores every pre-token protocol with lib/model.ts (radar-4: values,
+// launch odds with a split-sample AUC, costed verdicts, integrity flags
+// and a bootstrap rank range per row), writes the ranked board
 // to /output/board.json and the dashboard's data to /output/data.js, copies
 // dashboard/ and screenshots/ into /output, and finishes by writing
 // /output/dossier.json with the vendored board library, byte for byte what
@@ -83,5 +85,6 @@ writeFileSync(
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols scanned and accounted for, ${snapshot.watchlist.length} on the watchlist, ${board.length} pre-token rows ranked, ${radar.live_size} live-token peers shown\n` +
     `token radar: validation on ${radar.validation.peers} priced peers — shipped form held-out error ${radar.validation.halves.map((h) => h.shipped_error).join(' / ')} vs baseline ${radar.validation.halves.map((h) => h.baseline_error).join(' / ')}, growth weight fitted at ${radar.validation.shipped_growth_weight}\n` +
+    `token radar: launch-odds split-sample AUC ${radar.odds_validation.auc} (halves ${radar.odds_validation.halves.map((h) => h.auc).join(' / ')}) vs base-rate ${radar.odds_validation.base_rate_auc}; rank ranges from ${radar.model.bootstrap_b} residual-bootstrap resamples\n` +
     `token radar: wrote board.json, data.js, dashboard/, screenshots/ (${shots.length}) and dossier.json under ${out}\n`,
 );

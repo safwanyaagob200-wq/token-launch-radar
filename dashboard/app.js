@@ -2,9 +2,10 @@
 // dashboard/ by main.ts) and renders the ranked board with launch odds,
 // costed farm verdicts and integrity flags, a per-protocol detail drawer
 // with the model's own arithmetic, the live-token peers the model is
-// fitted on, the held-out validation panel, and a ledger accounting for
-// every protocol in the snapshot. No network: every byte it shows
-// arrived in data.js.
+// fitted on, the held-out validation panel — now with the launch odds'
+// split-sample AUC and a bootstrap rank range beside every rank — and a
+// ledger accounting for every protocol in the snapshot. No network:
+// every byte it shows arrived in data.js.
 (function () {
   'use strict';
   var D = window.RADAR;
@@ -32,6 +33,7 @@
   }
   function mult(n) { return 'x' + Number(n).toFixed(3); }
   function oddsPct(r) { return Math.round(r.launch_odds * 100) + '%'; }
+  function rangeTxt(r) { return 'likely ' + r.rank_low + '\u2013' + r.rank_high; }
   function badge(v) { return '<span class="badge b-' + v.toLowerCase() + '">' + v + '</span>'; }
   function flagChip(r) {
     if (!r.flags.length) return '';
@@ -84,12 +86,13 @@
     var totalImplied = D.rows.reduce(function (s, r) { return s + r.implied_value_usd; }, 0);
     return '<header class="top"><div class="radar-mark" aria-hidden="true"></div><div>' +
       '<h1>TOKEN LAUNCH <span class="thin">RADAR</span></h1>' +
-      '<p class="tagline">Protocols that record no token yet, ranked by what their token would be worth if the record stayed as it is — with the odds it launches, a costed verdict on farming it, and the doubts its own record raises.</p></div></header>' +
+      '<p class="tagline">Protocols that record no token yet, ranked by what their token would be worth if the record stayed as it is — with the odds it launches, a costed verdict on farming it, the doubts its own record raises, and a range for every rank, drawn from the model\u2019s own measured error.</p></div></header>' +
       '<div class="stats">' +
       '<div class="stat"><span>Protocols scanned</span><b>' + D.scanned + '</b></div>' +
       '<div class="stat"><span>Pre-token ranked</span><b><em>' + D.board_size + '</em></b></div>' +
       '<div class="stat"><span>Watchlist covered</span><b>' + D.watchlist_size + ' / ' + D.watchlist_size + '</b></div>' +
       '<div class="stat"><span>Already record a token</span><b>' + Math.round(D.base_launch_rate * 100) + '%</b></div>' +
+      '<div class="stat"><span>Launch-odds AUC, split-sample</span><b>' + D.odds_validation.auc.toFixed(3) + '</b></div>' +
       '<div class="stat"><span>Combined implied value</span><b>' + usd(totalImplied) + '</b></div>' +
       '<div class="stat"><span>Snapshot date</span><b>' + esc(D.as_of) + '</b></div>' +
       '</div>';
@@ -127,7 +130,7 @@
     var plain = !state.q && state.category === 'all' && state.chain === 'all' && !state.watchOnly && state.verdict === 'all' && !state.cleanOnly;
     if (!plain || state.tab !== 'board') return '';
     return '<div class="spot">' + D.rows.slice(0, 3).map(function (r) {
-      return '<div class="card" data-slug="' + esc(r.slug) + '"><span class="rk">Rank #' + r.rank + ' on the board</span>' +
+      return '<div class="card" data-slug="' + esc(r.slug) + '"><span class="rk">Rank #' + r.rank + ' on the board &middot; ' + rangeTxt(r) + '</span>' +
         '<span class="nm">' + esc(r.name) + '</span><span class="cat">' + esc(r.category || 'Uncategorised') + ' &middot; ' + esc(r.chains[0] || '') + (r.chains.length > 1 ? ' +' + (r.chains.length - 1) + ' chains' : '') + '</span>' +
         '<div class="val num">' + usd(r.implied_value_usd) + '</div>' +
         '<div class="meta">TVL ' + usd(r.tvl_usd) + ' &middot; 7d ' + pct(r.change_7d) + ' &middot; no token for ' + ageFmt(r.age_days) + '</div>' +
@@ -141,7 +144,7 @@
     var body = show.map(function (r) {
       var w = Math.max(2, Math.round(100 * r.implied_value_usd / maxImplied));
       var ow = Math.max(2, Math.round(100 * r.launch_odds));
-      return '<tr data-slug="' + esc(r.slug) + '"><td class="rank num">' + r.rank + '</td>' +
+      return '<tr data-slug="' + esc(r.slug) + '"><td class="rank num">' + r.rank + '<span class="rng" title="Bootstrap likely range (p10\u2013p90) across ' + D.model.bootstrap_b + ' residual resamples">' + r.rank_low + '\u2013' + r.rank_high + '</span></td>' +
         '<td><span class="nm">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="watch">WATCHLIST</span>' : '') + flagChip(r) + '<span class="slug">' + esc(r.slug) + '</span></td>' +
         '<td class="hide-s">' + esc(r.category || 'Uncategorised') + '</td>' +
         '<td class="n">' + usd(r.tvl_usd) + '</td>' +
@@ -199,6 +202,11 @@
       return '<tr><td>fitted on half ' + h.fitted_on + ', tested on half ' + h.tested_on + ' (' + h.peers_tested + ' peers)</td>' +
         '<td class="num">' + h.baseline_error.toFixed(3) + '</td><td class="num bad">' + h.category_error.toFixed(3) + '</td><td class="num good">' + h.shipped_error.toFixed(3) + '</td></tr>';
     }).join('');
+    var O = D.odds_validation;
+    var aucRows = O.halves.map(function (h) {
+      return '<tr><td>odds fitted on half ' + h.fitted_on + ', scored on half ' + h.tested_on + ' (' + h.protocols_tested + ' protocols, ' + h.launched_tested + ' launched)</td>' +
+        '<td class="num">' + O.base_rate_auc.toFixed(3) + '</td><td class="num good">' + h.auc.toFixed(3) + '</td></tr>';
+    }).join('');
     var top = D.categories.slice(0, 10).map(function (c) {
       return '<tr><td>' + esc(c.category) + '</td><td class="num">' + mult(c.multiple) + '</td><td class="num">' + c.peers + ' peers</td></tr>';
     }).join('');
@@ -210,13 +218,17 @@
       '<h2>Tested before it shipped — held-out validation</h2>' +
       '<p>The ' + V.peers + ' priced peers are the only protocols whose token value is known, so they are the only ground truth a value model can be tested against. They were split in two by a hash of the slug; each form below was fitted on one half and measured on the other (median |log<sub>10</sub> error| against the peers\u2019 actual market caps), then the swap was repeated. Radar-2\u2019s form — a separate multiple per category — lost to one market-wide median in both directions, so it no longer prices this board; the category medians are printed below as context only. The shipped form beat the baseline in both directions.</p>' +
       '<table class="mult val"><thead><tr><th>Held-out run</th><th>Baseline: TVL x median</th><th>Per-category multiples (radar-2)</th><th>Shipped form</th></tr></thead><tbody>' + halfRows + '</tbody></table>' +
+      '<h2>How far can a rank move? — bootstrap rank ranges</h2>' +
+      '<p>A rank is only as solid as the values behind it, and the table above prices that solidity: the shipped form\u2019s median held-out error is a factor of about 10<sup>0.54</sup> to 10<sup>0.70</sup>. So the board does not print a bare rank. It re-prices itself ' + D.model.bootstrap_b + ' times: in each resample every row\u2019s implied value is multiplied by 10 raised to a residual drawn at random from the shipped form\u2019s own residuals on the ' + V.peers + ' priced peers — the measured error distribution, fat tails and all — the board is re-ranked, and each row keeps the middle 80% of the ranks it landed in, its p10 to p90. That range is the small figure under every rank, and the <i>likely</i> range on the spotlight cards. The draws use a fixed seed, so the ranges are identical on every run. Read them plainly: neighbouring rows whose ranges overlap heavily are, on the model\u2019s own evidence, effectively tied.</p>' +
       '<h2>Launch odds, farm verdicts, integrity flags</h2>' +
       '<p><b>Launch odds</b> are the record\u2019s own base rates: ' + Math.round(D.base_launch_rate * 100) + '% of the ' + D.scanned + ' protocols in this snapshot already record a token. Each row\u2019s odds refine that rate through its category, its TVL band inside the category, and its age band inside that, every cell shrunk toward its parent by the cell\u2019s size, so a thin cell borrows its parent\u2019s rate. Expected value is implied value x odds.</p>' +
+      '<p><b>How good are the odds?</b> They were held to the same split-sample discipline as the value model: the universe was split in two by the slug hash, the odds\u2019 cells and shrinkage fitted on one half only, and the other half scored with those borrowed rates. The AUC below is the probability that a launched protocol in the held-out half out-scored an unlaunched one — ' + O.auc.toFixed(3) + ' averaged over both directions, against ' + O.base_rate_auc.toFixed(3) + ' for handing every protocol the base rate. Real signal, honestly modest: the odds sort the field better than chance, and nowhere near certainty.</p>' +
+      '<table class="mult val"><thead><tr><th>Split-sample run</th><th>Base rate for everyone</th><th>Launch odds AUC</th></tr></thead><tbody>' + aucRows + '</tbody></table>' +
       '<p><b>Verdicts</b> total each farm plan first: gas at the chain\u2019s midpoint rate over the plan\u2019s transactions, the campaign\u2019s hours, and the capital the plan holds (held, not spent). A launch is assumed to give ' + Math.round(D.model.pool_share * 100) + '% of its value to the farmer pool and one prepared wallet an expected 1/' + fmt.format(D.model.pool_wallets) + ' of that pool — an assumption, stated so a reader can redo the sum with their own. FARM when the expected value is at least ' + D.model.farm_ev_multiple + 'x the spend and the net clears ' + usd(D.model.farm_net_per_hour) + ' an hour; SKIP when the expected value does not cover the spend; MARGINAL between.</p>' +
       '<table class="mult"><tbody>' + flagLegend + '</tbody></table>' +
       '<p>The board also separates protocols whose token already trades from those still to come: ' + D.live_size + ' of the largest are on the Live peers tab, and the All ' + D.scanned + ' tab accounts for every protocol in the snapshot — ranked, live, or set aside with its reason. A protocol is pre-token when its record carries no CoinGecko id and no symbol — the snapshot records no token for it, which is not proof it has none. Wrapped, staked and bridged products of a token that already trades are set aside with the live tokens: their value already trades in substance. Model version ' + esc(D.model_version) + '.</p>' +
       '<table class="mult"><thead><tr><th>Category (context only)</th><th>Median multiple</th><th>Evidence</th></tr></thead><tbody>' + top + '</tbody></table></section>' +
-      '<footer>Data: the sealed snapshot of ' + esc(D.as_of) + ' (' + esc(D.source) + '), ' + D.scanned + ' protocols at $5M TVL and above. The watchlist floor is ' + usd(D.floor_usd) + ' of TVL with no token recorded; the board ranks every rankable pre-token protocol it finds, above and below that floor. Implied values, odds and verdicts are this entry\u2019s own model claims, not prices and not predictions that a token will be issued.</footer>';
+      '<footer>Data: the sealed snapshot of ' + esc(D.as_of) + ' (' + esc(D.source) + '), ' + D.scanned + ' protocols at $5M TVL and above. The watchlist floor is ' + usd(D.floor_usd) + ' of TVL with no token recorded; the board ranks every rankable pre-token protocol it finds, above and below that floor. Implied values, odds and verdicts are this entry\u2019s own model claims, not prices and not predictions that a token will be issued. Rank ranges are the model\u2019s own error bars, not guarantees.</footer>';
   }
 
   function drawer(r) {
@@ -249,7 +261,7 @@
       '<button class="close" id="close" aria-label="Close">x</button>' +
       '<h2>' + esc(r.name) + (r.watchlist ? '<span class="watch">WATCHLIST</span>' : '') + '</h2>' +
       '<p class="sub">' + esc(r.slug) + ' &middot; ' + esc(r.category || 'Uncategorised') + ' &middot; ' + esc(r.chains.join(', ') || 'chain unlisted') + '</p>' +
-      '<div class="big-value"><small>Implied token value — rank #' + r.rank + ' of ' + D.board_size + ' (top ' + Math.max(1, Math.round(100 * r.rank / D.board_size)) + '%)</small>' + usd(r.implied_value_usd) + '</div>' +
+      '<div class="big-value"><small>Implied token value — rank #' + r.rank + ' of ' + D.board_size + ' (top ' + Math.max(1, Math.round(100 * r.rank / D.board_size)) + '%); bootstrap likely range ' + r.rank_low + '\u2013' + r.rank_high + '</small>' + usd(r.implied_value_usd) + '</div>' +
       '<div class="kv"><span>Total value locked</span><b>' + usd(r.tvl_usd) + '</b>' +
       '<span>TVL change, 7 days</span><b>' + pct(r.change_7d) + '</b>' +
       '<span>Running with no token</span><b>' + ageFmt(r.age_days) + (r.listed_at ? ' (tracked since ' + esc(r.listed_at) + ')' : '') + '</b>' +
@@ -257,7 +269,7 @@
       '<span>Chains live</span><b>' + r.chains.length + '</b></div>' +
       '<div class="model-box"><h3>Launch odds</h3>' +
       bar('Odds it launches', r.launch_odds, 1, oddsPct(r)) +
-      '<p class="formula">' + oddsPct(r) + ' of the protocols comparable to this one — same category, TVL band and age band, a cell of ' + r.odds_cell + ' — already record a token; the market-wide base rate is ' + Math.round(D.base_launch_rate * 100) + '%. Expected value, implied x odds: <b>' + usd(r.expected_value_usd) + '</b>.</p></div>' +
+      '<p class="formula">' + oddsPct(r) + ' of the protocols comparable to this one — same category, TVL band and age band, a cell of ' + r.odds_cell + ' — already record a token; the market-wide base rate is ' + Math.round(D.base_launch_rate * 100) + '%. Expected value, implied x odds: <b>' + usd(r.expected_value_usd) + '</b>. Out of sample, these odds separate launched from unlaunched protocols with an AUC of ' + D.odds_validation.auc.toFixed(3) + ' (split-sample, see the validation panel).</p></div>' +
       '<div class="model-box"><h3>Why this value — the model, line by line</h3>' +
       bar('TVL base', r.tvl_usd, Math.max(r.tvl_usd, 1), usd(r.tvl_usd)) +
       bar('Global multiple', m.global_multiple, 1.3, mult(m.global_multiple)) +

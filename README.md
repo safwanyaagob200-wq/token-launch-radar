@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 198 pre-token protocols by an implied token value fitted and held-out-tested on the snapshot's own priced peers — and, for every row, adds the odds the token launches, a costed farm verdict with a net-per-hour figure, and integrity flags read from the row's own record. Every one of the 758 protocols is accounted for: ranked, already carrying a token, or set aside with the reason named.
+A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 198 pre-token protocols by an implied token value fitted and held-out-tested on the snapshot's own priced peers — and, for every row, adds the odds the token launches (with a split-sample AUC of 0.653 for those odds, printed on the cover), a bootstrap rank range drawn from the value model's own residuals, a costed farm verdict with a net-per-hour figure, and integrity flags read from the row's own record. Every one of the 758 protocols is accounted for: ranked, already carrying a token, or set aside with the reason named.
 
 ## Run it
 
@@ -64,6 +64,33 @@ peers. The entry computes these numbers itself on every run and renders
 them into the dashboard's validation panel from the same data, so the
 published figures cannot drift from the code.
 
+## Radar-4: rank ranges and an AUC for the odds
+
+Two additions, both computed by the entry itself on every run and
+rendered into the dashboard from the same data as the board:
+
+- **Bootstrap rank ranges.** A rank is only as solid as the values
+  behind it, so the board re-prices itself 200 times: in each resample
+  every row's implied value is multiplied by 10 raised to a residual
+  drawn at random from the shipped form's own residuals on the 128
+  priced peers — the measured error distribution, fat tails and all,
+  not a fitted normal — and the board is re-ranked. Each row publishes
+  the middle 80% of the ranks it landed in (p10–p90) beside its rank,
+  as a "likely" range on the board, the spotlight cards and the detail
+  view. The draws use a fixed-seed PRNG, so the ranges are identical
+  on every run. They are wide — the #1 row's range runs 1–39 — and
+  that width is the honest headline: at this model's measured error,
+  neighbouring rows are effectively tied.
+- **Split-sample AUC for the launch odds.** The odds are held to the
+  value model's own discipline: the 758-protocol universe is split in
+  two by the slug hash, the odds' cells and shrinkage are fitted on one
+  half only, the other half is scored with those borrowed rates, then
+  the swap is repeated and the two AUCs averaged. On this snapshot:
+  0.658 and 0.647, averaging **0.653**, against 0.500 for handing every
+  protocol the base rate. Real signal, honestly modest — printed on
+  the cover and in the validation panel, next to the halves it came
+  from.
+
 ## Launch odds
 
 55% of the snapshot's 758 protocols already record a token. Each row's
@@ -98,12 +125,14 @@ flag-free on this snapshot.
 
 A static page with no network calls: the ranked board (sortable by implied
 value, odds and net-per-hour; filterable by category, chain, watchlist,
-verdict and clean data; full-text search), top-3 spotlight cards, a detail
-drawer per protocol with the odds, the model's arithmetic line by line,
-the integrity strip, the verdict's costing and a concrete farm plan, a
-live-peers view showing the tokenised protocols the model is fitted on, a
-"Model & validation" panel publishing the held-out tests, and a ledger tab
-accounting for all 758 protocols with their dispositions and reasons.
+verdict and clean data; full-text search) with a bootstrap likely range
+under every rank, top-3 spotlight cards, a detail drawer per protocol with
+the odds, the model's arithmetic line by line, the integrity strip, the
+verdict's costing and a concrete farm plan, a live-peers view showing the
+tokenised protocols the model is fitted on, a "Model & validation" panel
+publishing the held-out tests, the rank-range method and the launch odds'
+split-sample AUC, and a ledger tab accounting for all 758 protocols with
+their dispositions and reasons.
 
 ## Layout
 
