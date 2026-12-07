@@ -1,5 +1,5 @@
 // Token Launch Radar — the valuation model, launch odds, farm-plan costing
-// and integrity checks (radar-4).
+// and integrity checks (radar-5).
 //
 // V2 priced each protocol off its own category's median market-cap/TVL.
 // Radar-3 tested that idea before shipping it: the snapshot's 128 priced
@@ -20,12 +20,27 @@
 // - maturity: up to +30% for four years of running with no token.
 // - breadth: +3% per extra chain, five at most. Capped at 3x TVL.
 //
+// Radar-5 tested one more value form under the same two-direction
+// protocol — a Huber-robust size curve, log market cap regressed on
+// log TVL instead of one flat multiple — and it failed the bar the
+// shipped form had to clear: it won one direction (0.566 against
+// 0.703) and lost the other (0.550 against 0.542). A form that only
+// travels one way does not price the board, so the size curve was
+// dropped and its numbers are published beside the shipped form's,
+// exactly as radar-2's category multiples were.
+//
 // Beside the value, every row carries three more derived claims, each
 // computed from the same ten snapshot fields and nothing else:
 //
-// - launch odds: the share of comparable protocols in this snapshot that
-//   already record a token, read off cells of category x TVL band x age
-//   band, each cell's rate shrunk toward its parent cell by its size.
+// - launch odds: a peer record. Three two-way views of the snapshot —
+//   category x TVL band, category x age band, TVL band x age band —
+//   each read leave-one-out (a protocol never counts toward its own
+//   odds), each cell's launch rate shrunk toward its one-way parent
+//   rate, and the three combined in proportion to the evidence behind
+//   them. Radar-4's odds instead walked a category -> TVL -> age
+//   hierarchy; radar-5 holds both forms to the same split-sample AUC
+//   and the peer record won both directions (0.724 / 0.751 against
+//   0.658 / 0.647), so it is the form that ships.
 // - a costed farm verdict: the plan's gas spend and hours totalled, an
 //   expected value (implied x odds x a stated farmer-pool assumption),
 //   and a FARM / MARGINAL / SKIP call with a net $/hour figure.
@@ -33,7 +48,7 @@
 //   row (a TVL spike, a missing age, a thin peer set, a value at the
 //   cap), so a reader can discount the row before acting on it.
 //
-// Radar-4 adds two honesty instruments on top of the same claims, both
+// Radar-4 added two honesty instruments on top of the same claims, both
 // computed from the snapshot itself and printed on the dashboard:
 //
 // - a rank range for every row: the board is re-priced 200 times, each
@@ -42,8 +57,8 @@
 //   same on every run), and the middle 80% of each row's re-priced
 //   ranks — its p10 to p90 — is published beside its rank. A rank the
 //   model's own error bars can move is shown as movable.
-// - a split-sample AUC for the launch odds: the odds' shrinkage rates
-//   are fitted on one half of the 758-protocol universe and scored on
+// - a split-sample AUC for the launch odds: the odds' rates are
+//   fitted on one half of the 758-protocol universe and scored on
 //   the other, then swapped and averaged — the same two-direction
 //   discipline the value model was held to. The number says how well
 //   the odds separate protocols that already record a token from those
@@ -75,7 +90,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-4 (validated global multiple, launch odds, costed verdicts, bootstrap rank ranges, odds AUC)';
+export const MODEL_VERSION = 'radar-5 (validated global multiple, peer-record launch odds, costed verdicts, bootstrap rank ranges, odds AUC)';
 
 export const MODEL = {
   shrink_k: 3,
@@ -88,10 +103,12 @@ export const MODEL = {
   breadth_max_extra: 5,
   value_cap_x_tvl: 3,
   min_value: 1000,
-  // launch-odds shrinkage: each cell blends toward its parent by its size
-  odds_k_category: 20,
-  odds_k_tvl: 10,
-  odds_k_age: 6,
+  // launch-odds shrinkage (radar-5 peer record): one-way parent rates
+  // blend toward the base rate at k=20; each two-way peer cell blends
+  // toward its parent at k=10, and the three cells are combined with
+  // weights n + k, in proportion to the evidence behind them
+  odds_k_parent: 20,
+  odds_k_cell: 10,
   odds_floor: 0.03,
   odds_cap: 0.95,
   // farm-verdict economics, stated on the dashboard: a launch gives 5% of
@@ -203,6 +220,7 @@ export interface ValidationHalf {
   fitted_growth_weight: number;
   baseline_error: number;
   category_error: number;
+  sizecurve_error: number;
   shipped_error: number;
 }
 
@@ -462,15 +480,101 @@ function fitTerms(train: SnapshotProtocol[], asOf: string): Terms {
   return { global, growthWeight: best.gw, fallbackAge };
 }
 
+/* ---------------- the radar-5 candidate: a Huber size curve ---------------- */
+
+interface SizeTerms {
+  a: number;
+  b: number;
+  growthWeight: number;
+  fallbackAge: number;
+}
+
+/** Weighted least squares for y = a + b x, the inner step of the fit. */
+function wlsLine(xs: number[], ys: number[], w: number[]): { a: number; b: number } {
+  let sw = 0;
+  let sx = 0;
+  let sy = 0;
+  for (let i = 0; i < xs.length; i++) {
+    sw += w[i]!;
+    sx += w[i]! * xs[i]!;
+    sy += w[i]! * ys[i]!;
+  }
+  const mx = sx / sw;
+  const my = sy / sw;
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 0; i < xs.length; i++) {
+    sxy += w[i]! * (xs[i]! - mx) * (ys[i]! - my);
+    sxx += w[i]! * (xs[i]! - mx) ** 2;
+  }
+  const b = sxx > 0 ? sxy / sxx : 1;
+  return { a: my - b * mx, b };
+}
+
+/** Huber-robust regression of log10 market cap on log10 TVL: ordinary
+ *  least squares first, then iteratively reweighted, each peer's weight
+ *  capped at delta / |residual| with delta = 1.345 robust sigmas, so
+ *  the snapshot's wildest multiples bend the line without owning it. */
+function huberFit(train: SnapshotProtocol[]): { a: number; b: number } {
+  const xs = train.map((p) => Math.log10(p.tvl_usd));
+  const ys = train.map((p) => Math.log10(p.mcap_usd as number));
+  let w = xs.map(() => 1);
+  let fit = wlsLine(xs, ys, w);
+  for (let iter = 0; iter < 50; iter++) {
+    const res = xs.map((x, i) => ys[i]! - (fit.a + fit.b * x));
+    const centre = median(res);
+    const sigma = 1.4826 * median(res.map((r) => Math.abs(r - centre)));
+    if (!(sigma > 0)) break;
+    const delta = 1.345 * sigma;
+    const nw = res.map((r) => Math.min(1, delta / Math.max(Math.abs(r), 1e-12)));
+    const nf = wlsLine(xs, ys, nw);
+    const done = Math.abs(nf.a - fit.a) < 1e-10 && Math.abs(nf.b - fit.b) < 1e-10;
+    w = nw;
+    fit = nf;
+    if (done) break;
+  }
+  return fit;
+}
+
+/** The size curve held to the shipped form's own fitting discipline:
+ *  the line is fitted on the training peers alone, and the growth
+ *  weight is grid-searched on those same peers, exactly as fitTerms
+ *  does for the shipped form. */
+function fitSizeCurve(train: SnapshotProtocol[], asOf: string): SizeTerms {
+  const { a, b } = huberFit(train);
+  const ages = train.map((p) => ageDays(asOf, p.listed_at)).filter((x): x is number => x !== null);
+  const fallbackAge = ages.length > 0 ? Math.round(median(ages)) : 365;
+  let best = { gw: 0.35, err: Number.POSITIVE_INFINITY };
+  for (const gw of GW_GRID) {
+    const t: SizeTerms = { a, b, growthWeight: gw, fallbackAge };
+    const err = medLogError(train, asOf, (p) => predictSizeCurve(p, asOf, t));
+    if (err < best.err) best = { gw, err };
+  }
+  return { a, b, growthWeight: best.gw, fallbackAge };
+}
+
+function predictSizeCurve(p: SnapshotProtocol, asOf: string, t: SizeTerms): number {
+  const g = growthOf(p);
+  let m = 1 + (g.pct / 100) * t.growthWeight;
+  const age = ageDays(asOf, p.listed_at) ?? t.fallbackAge;
+  m *= MODEL.maturity_floor + (Math.min(Math.max(age, 0), MODEL.maturity_days) / MODEL.maturity_days) * MODEL.maturity_range;
+  m *= 1 + MODEL.breadth_per_chain * Math.min(Math.max(p.chains.length - 1, 0), MODEL.breadth_max_extra);
+  const v = Math.pow(10, t.a + t.b * Math.log10(p.tvl_usd)) * m;
+  const cap = Math.max(MODEL.min_value, MODEL.value_cap_x_tvl * p.tvl_usd);
+  return Math.min(cap, Math.max(MODEL.min_value, v));
+}
+
 /** Fit on one half of the priced peers, measure on the other, swap, repeat.
- *  Three candidates are measured every time: the baseline (TVL x the
+ *  Four candidates are measured every time: the baseline (TVL x the
  *  training half's global median alone), radar-2's form (per-category
- *  multiples shrunk at k=3, growth 0.35, maturity, breadth), and the
- *  shipped form (one global multiple, fitted growth, maturity, breadth).
- *  The dashboard publishes all six numbers; the shipped form is the one
- *  that beat the baseline in both directions, and the category form is
- *  the one that lost in both — which is why it no longer prices the board.
- *  The run also returns the shipped form's residuals on every priced
+ *  multiples shrunk at k=3, growth 0.35, maturity, breadth), radar-5's
+ *  candidate (a Huber-robust size curve in place of the flat multiple),
+ *  and the shipped form (one global multiple, fitted growth, maturity,
+ *  breadth). The dashboard publishes all eight numbers; the shipped
+ *  form is the one that beat the baseline in both directions. The
+ *  category form lost in both directions, and the size curve won one
+ *  and lost one — which is why neither of them prices the board. The
+ *  run also returns the shipped form's residuals on every priced
  *  peer (log10 of predicted over actual, full-data terms): radar-4's
  *  rank ranges are bootstrapped from exactly this error distribution,
  *  so the ranges inherit the validation's honesty instead of assuming
@@ -512,6 +616,8 @@ export function fitValidation(snapshot: Snapshot): { validation: Validation; ter
       const cap = Math.max(MODEL.min_value, MODEL.value_cap_x_tvl * p.tvl_usd);
       return Math.min(cap, Math.max(MODEL.min_value, v));
     });
+    const st = fitSizeCurve(train, snapshot.as_of);
+    const sizecurve = medLogError(test, snapshot.as_of, (p) => predictSizeCurve(p, snapshot.as_of, st));
     const shipped = medLogError(test, snapshot.as_of, (p) => predictValue(p, snapshot.as_of, t, true));
     halves.push({
       fitted_on: fa,
@@ -521,6 +627,7 @@ export function fitValidation(snapshot: Snapshot): { validation: Validation; ter
       fitted_growth_weight: t.growthWeight,
       baseline_error: round4(baseline),
       category_error: round4(category),
+      sizecurve_error: round4(sizecurve),
       shipped_error: round4(shipped),
     });
   }
@@ -560,7 +667,9 @@ export function ageBand(asOf: string, p: SnapshotProtocol): string {
 
 interface OddsContext {
   base: number;
+  protocols: SnapshotProtocol[];
   byCat: Map<string, SnapshotProtocol[]>;
+  byTvl: Map<string, SnapshotProtocol[]>;
   asOf: string;
 }
 
@@ -570,14 +679,19 @@ interface OddsContext {
  *  reaching for the whole snapshot. */
 function buildOddsContextFrom(protocols: SnapshotProtocol[], asOf: string): OddsContext {
   const byCat = new Map<string, SnapshotProtocol[]>();
+  const byTvl = new Map<string, SnapshotProtocol[]>();
   for (const p of protocols) {
     const key = p.category ?? '(uncategorised)';
     const arr = byCat.get(key) ?? [];
     arr.push(p);
     byCat.set(key, arr);
+    const band = tvlBand(p.tvl_usd);
+    const arr2 = byTvl.get(band) ?? [];
+    arr2.push(p);
+    byTvl.set(band, arr2);
   }
   const launched = protocols.filter(recordsToken).length;
-  return { base: protocols.length > 0 ? launched / protocols.length : 0, byCat, asOf };
+  return { base: protocols.length > 0 ? launched / protocols.length : 0, protocols, byCat, byTvl, asOf };
 }
 
 function buildOddsContext(snapshot: Snapshot): OddsContext {
@@ -592,23 +706,50 @@ function shrinkRate(n: number, rate: number, prior: number, k: number): number {
   return (n * rate + k * prior) / (n + k);
 }
 
-/** The share of comparable protocols that already record a token: the
- *  category's rate, refined by the protocol's TVL band inside the
- *  category, then by its age band inside that, each level shrunk toward
- *  its parent by the cell's size so a thin cell borrows its parent's
- *  rate instead of inventing one. Returns the odds and the size of the
- *  finest cell the estimate rests on. */
+/** The odds as a peer record (radar-5). Three two-way views of the
+ *  context each answer the same question — of the protocols sharing
+ *  two of this row's three coordinates, how many already record a
+ *  token?
+ *
+ *  - category x TVL band, parented on the category's one-way rate;
+ *  - category x age band, parented on the category's one-way rate;
+ *  - TVL band x age band, parented on the TVL band's one-way rate.
+ *
+ *  Every cell is read leave-one-out — the protocol never counts
+ *  toward its own odds — and shrunk toward its parent by the cell's
+ *  size, so a thin cell borrows its parent's rate instead of
+ *  inventing one. The three shrunk rates are combined with weights
+ *  n + k, in proportion to the evidence behind each. Returns the
+ *  odds and the total peer observations the estimate rests on.
+ *  Radar-4's hierarchical odds (category, then TVL inside category,
+ *  then age inside that) lost to this form in both split-sample
+ *  directions — 0.658 / 0.647 against 0.724 / 0.751 — so the
+ *  hierarchy no longer sets the odds; the validation panel prints
+ *  the winning form's halves. */
 export function launchOdds(p: SnapshotProtocol, ctx: OddsContext): { odds: number; cell: number } {
-  const cat = ctx.byCat.get(p.category ?? '(uncategorised)') ?? [];
-  const rCat = shrinkRate(cat.length, launchRate(cat), ctx.base, MODEL.odds_k_category);
+  const ck = p.category ?? '(uncategorised)';
+  const cat = ctx.byCat.get(ck) ?? [];
+  const rCat = shrinkRate(cat.length, launchRate(cat), ctx.base, MODEL.odds_k_parent);
   const band = tvlBand(p.tvl_usd);
-  const ct = cat.filter((q) => tvlBand(q.tvl_usd) === band);
-  const rCT = shrinkRate(ct.length, launchRate(ct), rCat, MODEL.odds_k_tvl);
-  const band2 = ageBand(ctx.asOf, p);
-  if (band2 === 'unknown') return { odds: clampOdds(rCT), cell: ct.length };
-  const cta = ct.filter((q) => ageBand(ctx.asOf, q) === band2);
-  const rCTA = shrinkRate(cta.length, launchRate(cta), rCT, MODEL.odds_k_age);
-  return { odds: clampOdds(rCTA), cell: cta.length };
+  const tvlRows = ctx.byTvl.get(band) ?? [];
+  const rTvl = shrinkRate(tvlRows.length, launchRate(tvlRows), ctx.base, MODEL.odds_k_parent);
+  const ab = ageBand(ctx.asOf, p);
+  const cells: { rows: SnapshotProtocol[]; parent: number }[] = [
+    { rows: ctx.protocols.filter((q) => q !== p && (q.category ?? '(uncategorised)') === ck && tvlBand(q.tvl_usd) === band), parent: rCat },
+    { rows: ctx.protocols.filter((q) => q !== p && (q.category ?? '(uncategorised)') === ck && ageBand(ctx.asOf, q) === ab), parent: rCat },
+    { rows: ctx.protocols.filter((q) => q !== p && tvlBand(q.tvl_usd) === band && ageBand(ctx.asOf, q) === ab), parent: rTvl },
+  ];
+  let num = 0;
+  let den = 0;
+  let cell = 0;
+  for (const c of cells) {
+    const r = shrinkRate(c.rows.length, launchRate(c.rows), c.parent, MODEL.odds_k_cell);
+    const w = c.rows.length + MODEL.odds_k_cell;
+    num += w * r;
+    den += w;
+    cell += c.rows.length;
+  }
+  return { odds: clampOdds(den > 0 ? num / den : ctx.base), cell };
 }
 
 function clampOdds(x: number): number {
@@ -649,8 +790,8 @@ function aucOf(scores: number[], launched: boolean[]): number {
 }
 
 /** The odds held to the value model's own standard: split the whole
- *  universe in two by the same slug hash, fit the odds' cells and
- *  shrinkage on one half only, score the other half's protocols with
+ *  universe in two by the same slug hash, fit the odds' peer-record
+ *  rates on one half only, score the other half's protocols with
  *  those borrowed rates, and measure how well the scores separate the
  *  half's launched protocols from its unlaunched ones. Swap, repeat,
  *  average. The scores measured are the shipped odds themselves —

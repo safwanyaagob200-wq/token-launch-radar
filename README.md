@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 198 pre-token protocols by an implied token value fitted and held-out-tested on the snapshot's own priced peers — and, for every row, adds the odds the token launches (with a split-sample AUC of 0.653 for those odds, printed on the cover), a bootstrap rank range drawn from the value model's own residuals, a costed farm verdict with a net-per-hour figure, and integrity flags read from the row's own record. Every one of the 758 protocols is accounted for: ranked, already carrying a token, or set aside with the reason named.
+A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 198 pre-token protocols by an implied token value fitted and held-out-tested on the snapshot's own priced peers — and, for every row, adds the odds the token launches (peer-record odds with a split-sample AUC of 0.737, printed on the cover), a bootstrap rank range drawn from the value model's own residuals, a costed farm verdict with a net-per-hour figure, and integrity flags read from the row's own record. Every one of the 758 protocols is accounted for: ranked, already carrying a token, or set aside with the reason named.
 
 ## Run it
 
@@ -51,18 +51,25 @@ split in two by a hash of the slug (59 / 69 peers); each form was fitted on
 one half and measured on the other by median |log10 error| against the
 peers' actual market caps, then the swap was repeated:
 
-| Fitted on | Tested on | Baseline: TVL x median | Per-category multiples (radar-2) | Shipped form |
-|---|---|---|---|---|
-| half A | half B (69 peers) | 0.622 | 0.661 | **0.542** |
-| half B | half A (59 peers) | 0.708 | 0.758 | **0.703** |
+| Fitted on | Tested on | Baseline: TVL x median | Per-category multiples (radar-2) | Huber size-curve (radar-5) | Shipped form |
+|---|---|---|---|---|---|
+| half A | half B (69 peers) | 0.622 | 0.661 | 0.550 | **0.542** |
+| half B | half A (59 peers) | 0.708 | 0.758 | 0.566 | **0.703** |
 
 The per-category form lost to one market-wide median in both directions —
 medians fitted on a handful of peers do not travel — so it no longer
 prices the board, and the shipped form beat the baseline in both
-directions. The board is then priced with the same forms fitted on all 128
-peers. The entry computes these numbers itself on every run and renders
-them into the dashboard's validation panel from the same data, so the
-published figures cannot drift from the code.
+directions. Radar-5's candidate, a Huber-robust size curve (log market
+cap regressed on log TVL, so big protocols price off a shallower
+multiple than small ones), split its directions: better fitted B->A
+(0.566 against 0.703), worse fitted A->B (0.550 against 0.542). The bar
+is both directions or nothing, so the size curve was dropped too, and
+its numbers are printed here and in the dashboard beside the shipped
+form's — the same treatment the category form got. The board is then
+priced with the shipped form fitted on all 128 peers. The entry
+computes these numbers itself on every run and renders them into the
+dashboard's validation panel from the same data, so the published
+figures cannot drift from the code.
 
 ## Radar-4: rank ranges and an AUC for the odds
 
@@ -83,22 +90,41 @@ rendered into the dashboard from the same data as the board:
   neighbouring rows are effectively tied.
 - **Split-sample AUC for the launch odds.** The odds are held to the
   value model's own discipline: the 758-protocol universe is split in
-  two by the slug hash, the odds' cells and shrinkage are fitted on one
-  half only, the other half is scored with those borrowed rates, then
-  the swap is repeated and the two AUCs averaged. On this snapshot:
-  0.658 and 0.647, averaging **0.653**, against 0.500 for handing every
-  protocol the base rate. Real signal, honestly modest — printed on
-  the cover and in the validation panel, next to the halves it came
-  from.
+  two by the slug hash, the odds' rates are fitted on one half only,
+  the other half is scored with those borrowed rates, then the swap is
+  repeated and the two AUCs averaged. On this snapshot the shipped
+  (radar-5) odds score 0.724 and 0.751, averaging **0.737**, against
+  0.500 for handing every protocol the base rate. Real signal, well
+  clear of chance, nowhere near certainty — printed on the cover and
+  in the validation panel, next to the halves it came from.
+
+## Radar-5: peer-record launch odds
+
+Radar-4's odds walked a hierarchy — category rate, refined by TVL band
+inside the category, then by age band inside that. Radar-5 tested a
+different reading of the same record against it, under the identical
+split-sample protocol: a **peer record**. Three two-way views —
+category x TVL band, category x age band, TVL band x age band — each
+read leave-one-out (a protocol never counts toward its own odds), each
+shrunk toward its one-way parent rate, and combined in proportion to
+the evidence behind them. The peer record won both directions, 0.724 /
+0.751 against the hierarchy's 0.658 / 0.647, so it sets the odds now;
+the hierarchy's numbers stay printed here as the losing candidate, the
+same way the value model's losing forms stay in the table above. The
+value model, the rank ranges and the board's order are unchanged from
+radar-4 — only the odds, the expected values they feed, and the
+verdicts computed from them moved.
 
 ## Launch odds
 
 55% of the snapshot's 758 protocols already record a token. Each row's
-odds refine that base rate through its category, its TVL band inside the
-category, and its age band inside that, every cell shrunk toward its
-parent by the cell's size, so a thin cell borrows its parent's rate rather
-than inventing one. Expected value is implied value x odds; the board
-stays ordered by implied value.
+odds read that base rate through a peer record: the launch rates among
+protocols sharing its category and TVL band, its category and age band,
+and its TVL and age bands — each view leave-one-out and shrunk toward
+its one-way parent by the cell's size, so a thin cell borrows its
+parent's rate rather than inventing one, and the three combined in
+proportion to the evidence behind them. Expected value is implied
+value x odds; the board stays ordered by implied value.
 
 ## Farm verdicts
 
@@ -110,7 +136,7 @@ prepared wallet an expected 1/5,000 of that pool — an assumption, stated
 on the dashboard so a reader can redo the sum. FARM when the expected
 value is at least 3x the spend and the net clears $5 an hour; SKIP when
 the expected value does not cover the spend; MARGINAL between. On this
-snapshot: 43 FARM, 76 MARGINAL, 79 SKIP.
+snapshot: 49 FARM, 76 MARGINAL, 73 SKIP.
 
 ## Integrity flags
 
