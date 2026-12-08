@@ -90,7 +90,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-6 (radar-5 model unchanged — validated global multiple, peer-record launch odds, costed verdicts, bootstrap rank ranges, odds AUC — plus per-row receipts and a weekly farm plan, presentation only)';
+export const MODEL_VERSION = 'radar-7 (radar-5 model unchanged — validated global multiple, peer-record launch odds, costed verdicts, bootstrap rank ranges, odds AUC — plus radar-6 receipts and weekly plan, and radar-7 packaging: stat wall and triage funnel, a published-weight radar score, recomputed verdict-flip sensitivity, an odds calibration check, a portfolio builder and a compare view, presentation only)';
 
 export const MODEL = {
   shrink_k: 3,
@@ -190,6 +190,64 @@ export interface RadarRow extends Omit<BoardRow, 'farm_steps'> {
   steps: FarmStep[];
   odds_cell: number;
   receipt: Receipt;
+  radar_score: RadarScore;
+  sensitivity: SensitivityFlip[];
+}
+
+/* ---------------- radar-7 packaging: score, sensitivity, calibration ----------------
+ *
+ * Everything in this section is presentation computed from the shipped
+ * model's own outputs — the board, its values, odds and verdicts are
+ * built first and are byte-identical to radar-6; these are new ways of
+ * reading the same rows, each one recomputed from the row's real
+ * fields, with its formula printed on the dashboard beside it. */
+
+/** A composite 0-100 score per row: the percentile of the row's
+ *  implied-value upside (implied value over TVL) across the board, its
+ *  launch odds, and an integrity component that starts at 100 and
+ *  loses 20 per flag its own record raises — blended at the weights
+ *  RadarData.score_weights publishes. Deterministic: percentiles are
+ *  midranks over the board itself. */
+export interface RadarScore {
+  score: number;
+  upside: number;
+  odds: number;
+  integrity: number;
+}
+
+/** One verdict-flip threshold, found by re-running the verdict rule
+ *  at perturbed inputs until the label actually changes — never
+ *  estimated. `threshold` is in the metric's own unit: launch odds as
+ *  a probability, plan spend in dollars, implied value as a multiple
+ *  of the row's current figure. `kind` says how to read it:
+ *  - 'reach': improving the metric to the threshold reaches to_label;
+ *  - 'drop': worsening the metric past the threshold falls to to_label;
+ *  - 'hold': the row keeps its current label until the threshold. */
+export interface SensitivityFlip {
+  metric: 'odds' | 'spend' | 'value';
+  kind: 'reach' | 'drop' | 'hold';
+  to_label: Verdict['label'];
+  threshold: number;
+}
+
+/** One decile of the odds, checked against what the record shows:
+ *  every protocol in the universe scored by the shipped odds function
+ *  (whose cells are already read leave-one-out), bucketed by its
+ *  predicted odds, with the share that actually records a token. */
+export interface CalibrationBin {
+  lo: number;
+  hi: number;
+  n: number;
+  predicted: number;
+  launched: number;
+  rate: number;
+}
+
+export interface Calibration {
+  bins: CalibrationBin[];
+  protocols: number;
+  launched: number;
+  mean_abs_gap: number;
 }
 
 /* ---------------- receipts and the weekly plan (radar-6, presentation) ----------------
@@ -382,6 +440,8 @@ export interface RadarData {
   odds_validation: OddsValidation;
   flag_notes: Record<string, string>;
   rows: RadarRow[];
+  score_weights: { upside: number; odds: number; integrity: number };
+  calibration: Calibration;
   weekly_plan: WeeklyPlan;
   live: LiveRow[];
   universe: UniverseRow[];
@@ -1382,10 +1442,22 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     };
   });
   const receiptBySlug = new Map(scored.map((s) => [s.p.slug, s.receipt] as const));
-  const radarRows: RadarRow[] = board.map((r) => {
+  const radarBase = board.map((r) => {
     const { farm_steps, ...rest } = r;
     return { ...rest, steps: plans.get(r.slug)!, odds_cell: cells.get(r.slug)!, receipt: receiptBySlug.get(r.slug)! };
   });
+  const scores = computeRadarScores(radarBase);
+  const radarRows: RadarRow[] = radarBase.map((r, i) => ({
+    ...r,
+    radar_score: scores[i]!,
+    sensitivity: computeSensitivity({
+      implied: r.implied_value_usd,
+      odds: r.launch_odds,
+      spend: r.verdict.spend_usd,
+      hours: r.verdict.hours,
+      label: r.verdict.label,
+    }),
+  }));
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -1403,6 +1475,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     odds_validation: oddsValidation,
     flag_notes: FLAG_NOTES,
     rows: radarRows,
+    score_weights: SCORE_WEIGHTS,
+    calibration: computeCalibration(snapshot.protocols, oddsCtx),
     weekly_plan: buildWeeklyPlan(radarRows),
     live,
     universe,
@@ -1473,6 +1547,196 @@ export function buildWeeklyPlan(rows: RadarRow[]): WeeklyPlan {
     ongoing_spend_usd: round2(ongoingSteps.reduce((s, x) => s + x.spend_usd, 0)),
     ongoing_steps: ongoingSteps,
   };
+}
+
+/* ---------------- radar-7: score, sensitivity, calibration ---------------- */
+
+export const SCORE_WEIGHTS = { upside: 0.4, odds: 0.35, integrity: 0.25 };
+
+/** The radar score, per row: upside is the midrank percentile of the
+ *  row's implied-value-over-TVL ratio across the whole board (a ratio
+ *  and its logarithm rank identically, so the raw ratio is ranked),
+ *  odds is the row's launch odds on a 0-100 scale, integrity starts
+ *  at 100 and loses 20 per flag. Blended at SCORE_WEIGHTS and rounded
+ *  to a whole number; the components ship beside it so the blend can
+ *  be re-added by hand. */
+export function computeRadarScores(
+  rows: { implied_value_usd: number; tvl_usd: number; launch_odds: number; flags: string[] }[],
+): RadarScore[] {
+  const n = rows.length;
+  const ratios = rows.map((r) => (r.tvl_usd > 0 ? r.implied_value_usd / r.tvl_usd : 0));
+  return rows.map((r, i) => {
+    let less = 0;
+    let equal = 0;
+    for (let j = 0; j < n; j++) {
+      if (ratios[j]! < ratios[i]!) less++;
+      else if (ratios[j] === ratios[i]) equal++;
+    }
+    const upside = Math.round(((less + 0.5 * equal) / n) * 1000) / 10;
+    const odds = Math.round(r.launch_odds * 1000) / 10;
+    const integrity = Math.max(0, 100 - 20 * r.flags.length);
+    const score = Math.round(SCORE_WEIGHTS.upside * upside + SCORE_WEIGHTS.odds * odds + SCORE_WEIGHTS.integrity * integrity);
+    return { score, upside, odds, integrity };
+  });
+}
+
+const LABEL_RANK: Record<Verdict['label'], number> = { SKIP: 0, MARGINAL: 1, FARM: 2 };
+
+/** The shipped verdict rule re-run at stated totals: verdictFor reads
+ *  only the plan's summed spend and hours plus the given value and
+ *  odds, so a one-line synthetic plan re-runs the rule exactly — the
+ *  sensitivity thresholds below are the rule's own answers, not an
+ *  approximation of them. */
+function labelAt(implied: number, odds: number, spend: number, hours: number): Verdict['label'] {
+  const plan: FarmStep[] = [{ text: '', cost: '', time: '', spend_usd: spend, hours, capital_usd: 0 }];
+  return verdictFor(implied, odds, plan).label;
+}
+
+/** Smallest x in [lo, hi] whose label rank reaches target, where the
+ *  rank never falls as x rises; null when even hi falls short, and lo
+ *  itself when lo already reaches. Fifty bisection steps put the
+ *  answer far inside the precision the dashboard prints. */
+function minForRank(rankAt: (x: number) => number, target: number, lo: number, hi: number): number | null {
+  if (rankAt(hi) < target) return null;
+  if (rankAt(lo) >= target) return lo;
+  for (let i = 0; i < 50; i++) {
+    const mid = (lo + hi) / 2;
+    if (rankAt(mid) >= target) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
+/** Largest x in [lo, hi] whose label rank still reaches target, where
+ *  the rank never rises as x rises (plan spend); null when even lo
+ *  falls short. */
+function maxForRank(rankAt: (x: number) => number, target: number, lo: number, hi: number): number | null {
+  if (rankAt(lo) < target) return null;
+  if (rankAt(hi) >= target) return hi;
+  for (let i = 0; i < 50; i++) {
+    const mid = (lo + hi) / 2;
+    if (rankAt(mid) >= target) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** What flips this verdict: up to three thresholds, each found by
+ *  re-running verdictFor at perturbed inputs until the label changes.
+ *  Only thresholds that genuinely flip the label inside the stated
+ *  ranges are reported; a row that cannot reach FARM even at the 95%
+ *  odds cap simply has no such line. */
+export function computeSensitivity(row: {
+  implied: number;
+  odds: number;
+  spend: number;
+  hours: number;
+  label: Verdict['label'];
+}): SensitivityFlip[] {
+  const { implied, odds, spend, hours, label } = row;
+  const byOdds = (o: number) => LABEL_RANK[labelAt(implied, o, spend, hours)];
+  const bySpend = (s: number) => LABEL_RANK[labelAt(implied, odds, s, hours)];
+  const byValue = (m: number) => LABEL_RANK[labelAt(implied * m, odds, spend, hours)];
+  // Thresholds are snapped to the precision the dashboard prints, in
+  // the direction that keeps the printed claim exactly true: a
+  // 'reach' or 'hold' threshold is rounded UP to the next printed
+  // step, so the printed figure itself achieves (or holds) the label;
+  // a 'drop' or spend threshold is rounded DOWN, so crossing under
+  // (or over) the printed figure genuinely flips the label. A flip
+  // whose snapped threshold escapes the row's own position is omitted
+  // rather than printed loosely.
+  const snap = (x: number, step: number, dir: 1 | -1, digits: number) => {
+    const raw = dir === 1 ? Math.ceil((x - 1e-9) / step) * step : Math.floor((x + 1e-9) / step) * step;
+    const f = Math.pow(10, digits);
+    return Math.round(raw * f) / f;
+  };
+  const up = (x: number, step: number) => snap(x, step, 1, 3);
+  const dn = (x: number, step: number) => snap(x, step, -1, 3);
+  const upC = (x: number, step: number) => snap(x, step, 1, 2);
+  const flips: (SensitivityFlip | null)[] = [];
+  if (label === 'FARM') {
+    const ev = implied * odds * (MODEL.pool_share / MODEL.pool_wallets);
+    const tOdds = minForRank(byOdds, LABEL_RANK.FARM, MODEL.odds_floor, odds);
+    const sOdds = tOdds !== null && tOdds > MODEL.odds_floor ? up(tOdds, 0.001) : null;
+    flips.push(
+      sOdds !== null && sOdds <= odds
+        ? { metric: 'odds', kind: 'hold', to_label: labelAt(implied, Math.max(MODEL.odds_floor, tOdds - 0.002), spend, hours), threshold: sOdds }
+        : null,
+    );
+    const tVal = minForRank(byValue, LABEL_RANK.FARM, 0.001, 1);
+    const sVal = tVal !== null && tVal > 0.001 ? upC(tVal, 0.01) : null;
+    flips.push(
+      sVal !== null && sVal <= 1
+        ? { metric: 'value', kind: 'hold', to_label: labelAt(implied * Math.max(0.001, tVal - 0.01), odds, spend, hours), threshold: sVal }
+        : null,
+    );
+    const tSpend = maxForRank(bySpend, LABEL_RANK.FARM, spend, Math.max(spend + 1, ev));
+    const sSpend = tSpend !== null ? dn(tSpend, 0.01) : null;
+    flips.push(
+      sSpend !== null && sSpend > spend
+        ? { metric: 'spend', kind: 'hold', to_label: labelAt(implied, odds, tSpend + 1, hours), threshold: sSpend }
+        : null,
+    );
+  } else if (label === 'MARGINAL') {
+    const tOdds = minForRank(byOdds, LABEL_RANK.FARM, odds, MODEL.odds_cap);
+    const sOdds = tOdds !== null ? up(tOdds, 0.001) : null;
+    flips.push(sOdds !== null && sOdds > odds && sOdds <= MODEL.odds_cap ? { metric: 'odds', kind: 'reach', to_label: 'FARM', threshold: sOdds } : null);
+    const tSpend = maxForRank(bySpend, LABEL_RANK.FARM, 0, spend);
+    const sSpend = tSpend !== null ? dn(tSpend, 0.01) : null;
+    flips.push(sSpend !== null && sSpend < spend && sSpend >= 0 ? { metric: 'spend', kind: 'reach', to_label: 'FARM', threshold: sSpend } : null);
+    const tDrop = minForRank(byOdds, LABEL_RANK.MARGINAL, MODEL.odds_floor, odds);
+    const sDrop = tDrop !== null && tDrop > MODEL.odds_floor ? dn(tDrop, 0.001) : null;
+    flips.push(sDrop !== null && sDrop <= odds && sDrop >= MODEL.odds_floor ? { metric: 'odds', kind: 'drop', to_label: 'SKIP', threshold: sDrop } : null);
+    const tVal = minForRank(byValue, LABEL_RANK.FARM, 1, 20);
+    const sVal = tVal !== null ? upC(tVal, 0.01) : null;
+    flips.push(sVal !== null && sVal > 1 ? { metric: 'value', kind: 'reach', to_label: 'FARM', threshold: sVal } : null);
+  } else {
+    const tOdds = minForRank(byOdds, LABEL_RANK.MARGINAL, odds, MODEL.odds_cap);
+    const sOdds = tOdds !== null ? up(tOdds, 0.001) : null;
+    flips.push(sOdds !== null && sOdds > odds && sOdds <= MODEL.odds_cap ? { metric: 'odds', kind: 'reach', to_label: 'MARGINAL', threshold: sOdds } : null);
+    const tVal = minForRank(byValue, LABEL_RANK.MARGINAL, 1, 20);
+    const sVal = tVal !== null ? upC(tVal, 0.01) : null;
+    flips.push(sVal !== null && sVal > 1 ? { metric: 'value', kind: 'reach', to_label: 'MARGINAL', threshold: sVal } : null);
+    const tFarm = minForRank(byOdds, LABEL_RANK.FARM, odds, MODEL.odds_cap);
+    const sFarm = tFarm !== null ? up(tFarm, 0.001) : null;
+    flips.push(sFarm !== null && sFarm > odds && sFarm <= MODEL.odds_cap ? { metric: 'odds', kind: 'reach', to_label: 'FARM', threshold: sFarm } : null);
+  }
+  return flips.filter((f): f is SensitivityFlip => f !== null).slice(0, 3);
+}
+
+/** The calibration check: score every protocol in the universe with
+ *  the shipped odds function and compare, decile by decile, what the
+ *  odds said with the share that actually records a token. The odds
+ *  cells are read leave-one-out by construction, so no protocol's own
+ *  outcome inflates its cell; the parents are market-wide rates. */
+export function computeCalibration(protocols: SnapshotProtocol[], ctx: OddsContext): Calibration {
+  const bins: CalibrationBin[] = [];
+  const sums: number[] = [];
+  for (let b = 0; b < 10; b++) {
+    bins.push({ lo: b / 10, hi: (b + 1) / 10, n: 0, predicted: 0, launched: 0, rate: 0 });
+    sums.push(0);
+  }
+  let launchedTotal = 0;
+  for (const p of protocols) {
+    const { odds } = launchOdds(p, ctx);
+    const idx = Math.min(9, Math.floor(odds * 10));
+    bins[idx]!.n++;
+    sums[idx]! += odds;
+    if (recordsToken(p)) {
+      bins[idx]!.launched++;
+      launchedTotal++;
+    }
+  }
+  let gap = 0;
+  for (let b = 0; b < 10; b++) {
+    const bin = bins[b]!;
+    if (bin.n > 0) {
+      bin.predicted = round4(sums[b]! / bin.n);
+      bin.rate = round4(bin.launched / bin.n);
+      gap += bin.n * Math.abs(bin.predicted - bin.rate);
+    }
+  }
+  return { bins, protocols: protocols.length, launched: launchedTotal, mean_abs_gap: round4(protocols.length > 0 ? gap / protocols.length : 0) };
 }
 
 const KNOWN_FLAGS = new Set(Object.keys(FLAG_NOTES));

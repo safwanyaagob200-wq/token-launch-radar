@@ -1,10 +1,11 @@
 // Token Launch Radar — the entry program (Node 22, standard library only).
 //
 // Reads the sealed snapshot (/input/snapshot.json, or --input <file|dir>),
-// scores every pre-token protocol with lib/model.ts (radar-6: the radar-5 model, unchanged,
+// scores every pre-token protocol with lib/model.ts (radar-7: the radar-5 model, unchanged,
 // peer-record launch odds with a split-sample AUC, costed verdicts, per-row receipts and a weekly farm plan,
 // integrity flags
-// and a bootstrap rank range per row), writes the ranked board
+// and a bootstrap rank range per row; radar-7 adds packaging only — stat wall, radar score,
+// verdict-flip sensitivity, odds calibration, portfolio builder, compare view), writes the ranked board
 // to /output/board.json and the dashboard's data to /output/data.js, copies
 // dashboard/ and screenshots/ into /output, and finishes by writing
 // /output/dossier.json with the vendored board library, byte for byte what
