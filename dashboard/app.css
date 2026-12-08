@@ -194,4 +194,14 @@ table.val td.bad { color: var(--red); }
 table.val td.good { color: var(--accent); }
 section.model-notes h2 { margin-top: 18px; }
 section.model-notes h2:first-child { margin-top: 0; }
+/* radar-6: receipts + weekly farm plan */
+.receipt h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); margin: 14px 0 4px; }
+.receipt h4:first-of-type { margin-top: 6px; }
+table.receipt-t { border: none; background: transparent; }
+table.receipt-t td { border: none; border-bottom: 1px solid rgba(30,42,63,.4); padding: 4px 8px 4px 0; cursor: default; font-size: 12.5px; background: transparent; }
+table.receipt-t tr.total td { border-top: 1px solid var(--line); border-bottom: none; padding-top: 6px; }
+table.receipt-t td.n { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.day-h { font-size: 14px; margin: 20px 0 8px; color: var(--ink); }
+tr.total td { border-top: 1px solid var(--line); background: var(--panel-2); cursor: default; }
+
 .spot .card .meta .badge { vertical-align: 0; }

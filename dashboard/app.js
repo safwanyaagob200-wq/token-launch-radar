@@ -2,7 +2,10 @@
 // dashboard/ by main.ts) and renders the ranked board with peer-record
 // launch odds,
 // costed farm verdicts and integrity flags, a per-protocol detail drawer
-// with the model's own arithmetic, the live-token peers the model is
+// with the model's own arithmetic plus a full receipt that ties out to
+// the row's headline figures to the cent, a weekly farm plan that
+// coordinates every FARM campaign into one start week, the live-token
+// peers the model is
 // fitted on, the held-out validation panel — now with the launch odds'
 // split-sample AUC and a bootstrap rank range beside every rank — and a
 // ledger accounting for every protocol in the snapshot. No network:
@@ -33,6 +36,11 @@
     return days + ' d';
   }
   function mult(n) { return 'x' + Number(n).toFixed(3); }
+  function usdC(n) {
+    if (n == null || !isFinite(n)) return 'n/a';
+    return '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function ratePct(n) { return (n * 100).toFixed(1) + '%'; }
   function oddsPct(r) { return Math.round(r.launch_odds * 100) + '%'; }
   function rangeTxt(r) { return 'likely ' + r.rank_low + '\u2013' + r.rank_high; }
   function badge(v) { return '<span class="badge b-' + v.toLowerCase() + '">' + v + '</span>'; }
@@ -112,6 +120,7 @@
     return '<div class="toolbar">' +
       '<div class="tabs"><button data-tab="board" aria-pressed="' + (state.tab === 'board') + '">Pre-token board</button>' +
       '<button data-tab="live" aria-pressed="' + (state.tab === 'live') + '">Live peers</button>' +
+      '<button data-tab="week" aria-pressed="' + (state.tab === 'week') + '">Weekly farm plan</button>' +
       '<button data-tab="all" aria-pressed="' + (state.tab === 'all') + '">All ' + D.scanned + '</button></div>' +
       '<input type="search" id="q" placeholder="Search name, slug, category" value="' + esc(state.q) + '" aria-label="Search">' +
       '<select id="fcat" aria-label="Category">' + catOpts + '</select>' +
@@ -197,6 +206,83 @@
       '<table><thead><tr><th>#</th><th>Protocol</th><th class="hide-s">Category</th><th class="n">TVL</th><th>Disposition</th><th>Reason</th></tr></thead><tbody>' + body + '</tbody></table>';
   }
 
+  function receiptHtml(r) {
+    var v = r.receipt.value, o = r.receipt.odds, f = r.receipt.farm;
+    function line(label, detail, amount, cls) {
+      return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + label + '</td><td class="reason">' + detail + '</td><td class="n">' + amount + '</td></tr>';
+    }
+    var valueRows =
+      line('TVL base', 'the protocol\u2019s own locked value in the snapshot', usdC(v.tvl_usd)) +
+      line('x global multiple', 'x' + v.global_multiple.toFixed(4) + ' — the market-wide median cap/TVL of the priced peers', usdC(v.base_usd)) +
+      line('x growth', 'x' + v.growth_multiplier.toFixed(4) + ' — 7d change ' + pct(v.growth_pct) + ', clamped, weighted at ' + v.growth_weight, usdC(v.after_growth_usd)) +
+      line('x maturity', 'x' + v.maturity_multiplier.toFixed(4) + ' — ' + (v.age_days == null ? 'age unknown, board median used' : v.age_days + ' days with no token, of ' + D.model.maturity_days + ' for the full bonus'), usdC(v.after_maturity_usd)) +
+      line('x breadth', 'x' + v.breadth_multiplier.toFixed(4) + ' — +' + Math.round(D.model.breadth_per_chain * 100) + '% for each of ' + v.chains_counted + ' extra chains', usdC(v.raw_usd)) +
+      (v.capped ? line('value cap', 'raw value above the cap of ' + D.model.value_cap_x_tvl + 'x TVL', usdC(v.cap_usd)) : '') +
+      (v.floored ? line('value floor', 'raw value below the stated minimum', usdC(D.model.min_value)) : '') +
+      line('<b>Implied value</b>', 'rounded to the dollar — the figure on the board, to the cent', '<b>' + usdC(v.implied_value_usd) + '</b>', 'total');
+    var cellRows = o.cells.map(function (c) {
+      return line(esc(c.view), c.n + ' peers, ' + c.launched + ' launched (' + ratePct(c.rate) + '), shrunk toward the ' + esc(c.parent) + ' at k=' + D.model.odds_k_cell + ', weight ' + c.weight, ratePct(c.shrunk));
+    }).join('');
+    var oddsRows =
+      line('Base rate', Math.round(o.base_rate * 100) + '% of all ' + D.scanned + ' protocols already record a token', ratePct(o.base_rate)) +
+      line('Category parent rate', o.category_parent.n + ' protocols in this category, ' + o.category_parent.launched + ' launched, shrunk toward the base rate at k=' + D.model.odds_k_parent, ratePct(o.category_parent.shrunk)) +
+      line('TVL-band parent rate', o.tvl_parent.n + ' protocols in this TVL band, ' + o.tvl_parent.launched + ' launched, shrunk the same way', ratePct(o.tvl_parent.shrunk)) +
+      cellRows +
+      line('Combined', 'the three views weighted by the evidence behind each' + (o.clamped ? '; clamped to [' + D.model.odds_floor + ', ' + D.model.odds_cap + ']' : '') + ', rounded to three decimals', ratePct(o.combined)) +
+      line('<b>Launch odds</b>', 'the figure on the board', '<b>' + ratePct(o.launch_odds) + '</b>', 'total') +
+      line('Expected value', 'implied ' + usdC(v.implied_value_usd) + ' x odds ' + ratePct(o.launch_odds) + ', rounded to the dollar', usdC(o.expected_value_usd));
+    var rule = f.label === 'FARM'
+      ? 'EV is ' + (f.ev_multiple == null ? 'unbounded (no spend)' : f.ev_multiple.toFixed(1) + 'x the spend, at or above the ' + f.ev_multiple_needed + 'x bar') + ', and the net clears the ' + usd(f.net_per_hour_needed) + '/h bar — FARM'
+      : f.label === 'SKIP'
+        ? 'the expected value does not cover the plan\u2019s spend — SKIP'
+        : 'between the two bars — MARGINAL';
+    var farmRows =
+      line('Farmer pool', 'a launch is assumed to give ' + Math.round(f.pool_share * 100) + '% of the implied value to farmers', usdC(f.pool_usd)) +
+      line('One wallet\u2019s share', 'the pool divided by ' + fmt.format(f.pool_wallets) + ' prepared wallets', usdC(f.per_wallet_usd)) +
+      line('x launch odds', 'the share, weighted by the odds it ever pays out', usdC(f.ev_exact_usd)) +
+      line('<b>Expected value to one wallet</b>', 'rounded to the dollar — the figure in the verdict, to the cent', '<b>' + usdC(f.farmer_ev_usd) + '</b>', 'total') +
+      line('Plan spend', 'gas totalled over the plan\u2019s ' + r.steps.length + ' steps below', usdC(f.spend_usd)) +
+      line('Plan time', 'the plan\u2019s steps totalled', f.hours.toFixed(2) + ' h') +
+      line('Capital held', 'held in the position, not spent', usdC(f.capital_usd)) +
+      line('Net of spend', 'expected value minus spend', usdC(f.net_usd)) +
+      line('Net per hour', 'net divided by the plan\u2019s hours; the rule: ' + rule, usdC(f.net_per_hour_usd) + '/h');
+    return '<div class="model-box receipt"><h3>Receipt — every number on this row, tied out</h3>' +
+      '<p class="formula">The board\u2019s arithmetic for this one protocol, written out in full from the same numbers the model computed with. Re-add any column and you land on the row\u2019s headline figures exactly; money is rounded to cents only at the line that prints it.</p>' +
+      '<h4>Value</h4><table class="receipt-t"><tbody>' + valueRows + '</tbody></table>' +
+      '<h4>Launch odds</h4><table class="receipt-t"><tbody>' + oddsRows + '</tbody></table>' +
+      '<h4>Farm economics</h4><table class="receipt-t"><tbody>' + farmRows + '</tbody></table></div>';
+  }
+
+  function weeklyPlan() {
+    var w = D.weekly_plan;
+    var dayBlocks = w.days.map(function (d) {
+      var body = d.entries.map(function (e) {
+        return '<tr data-slug="' + esc(e.slug) + '"><td class="rank num">' + e.rank + '</td><td><span class="nm">' + esc(e.name) + '</span></td>' +
+          '<td class="n">' + usd(e.net_per_hour_usd) + '/h</td><td class="n">' + e.hours.toFixed(2) + ' h</td><td class="n">' + usdC(e.spend_usd) + '</td><td class="n">' + usdC(e.capital_usd) + '</td></tr>';
+      }).join('');
+      return '<h3 class="day-h">Day ' + d.day + ' — ' + d.entries.length + ' campaigns</h3>' +
+        '<table><thead><tr><th>#</th><th>Protocol</th><th class="n">Net /h</th><th class="n">Start time</th><th class="n">Start spend</th><th class="n">Capital held</th></tr></thead><tbody>' + body +
+        '<tr class="total"><td></td><td><b>Day ' + d.day + ' total</b></td><td></td><td class="n"><b>' + d.hours.toFixed(2) + ' h</b></td><td class="n"><b>' + usdC(d.spend_usd) + '</b></td><td class="n"><b>' + usdC(d.capital_usd) + '</b></td></tr></tbody></table>';
+    }).join('');
+    var ongoing = w.ongoing_steps.map(function (s) {
+      return '<tr><td>' + esc(s.time) + '</td><td class="n">' + s.hours.toFixed(2) + ' h</td><td class="n">' + usdC(s.spend_usd) + '</td></tr>';
+    }).join('');
+    return '<p class="tagline" style="margin:0 0 10px">' + esc(w.basis) + '</p>' +
+      '<div class="stats">' +
+      '<div class="stat"><span>FARM campaigns</span><b>' + w.farm_count + '</b></div>' +
+      '<div class="stat"><span>Start-week time</span><b>' + w.week_hours.toFixed(1) + ' h</b></div>' +
+      '<div class="stat"><span>Start-week spend</span><b>' + usdC(w.week_spend_usd) + '</b></div>' +
+      '<div class="stat"><span>Capital held</span><b>' + usd(w.week_capital_usd) + '</b></div>' +
+      '<div class="stat"><span>Ongoing rhythm, all campaigns</span><b>' + w.ongoing_hours.toFixed(1) + ' h</b></div>' +
+      '</div>' + dayBlocks +
+      '<h3 class="day-h">The week, totalled</h3>' +
+      '<table><tbody><tr class="total"><td><b>All ' + w.farm_count + ' campaigns started</b></td><td class="n"><b>' + w.week_hours.toFixed(2) + ' h</b></td><td class="n"><b>' + usdC(w.week_spend_usd) + '</b></td><td class="n"><b>' + usdC(w.week_capital_usd) + ' held</b></td></tr></tbody></table>' +
+      '<h3 class="day-h">After the start week — the ongoing rhythm</h3>' +
+      '<p class="tagline" style="margin:0 0 10px">Each campaign\u2019s remaining steps run on their own stated cadence over the following weeks and months. Totalled across all ' + w.farm_count + ' campaigns, from the same per-step fields:</p>' +
+      '<table><thead><tr><th>Cadence (as stated in each plan)</th><th class="n">Total time</th><th class="n">Total spend</th></tr></thead><tbody>' + ongoing +
+      '<tr class="total"><td><b>Ongoing total</b></td><td class="n"><b>' + w.ongoing_hours.toFixed(2) + ' h</b></td><td class="n"><b>' + usdC(w.ongoing_spend_usd) + '</b></td></tr></tbody></table>';
+  }
+
   function modelNotes() {
     var V = D.validation;
     var halfRows = V.halves.map(function (h) {
@@ -226,6 +312,7 @@
       '<p><b>How good are the odds?</b> They were held to the same split-sample discipline as the value model: the universe was split in two by the slug hash, the odds\u2019 peer-record rates fitted on one half only, and the other half scored with those borrowed rates. The AUC below is the probability that a launched protocol in the held-out half out-scored an unlaunched one — ' + O.auc.toFixed(3) + ' averaged over both directions, against ' + O.base_rate_auc.toFixed(3) + ' for handing every protocol the base rate. Radar-4\u2019s odds — a category, then TVL, then age hierarchy — scored 0.658 and 0.647 under this same test; the peer record replaced it because it won both directions. Real signal, well clear of chance, and still nowhere near certainty.</p>' +
       '<table class="mult val"><thead><tr><th>Split-sample run</th><th>Base rate for everyone</th><th>Launch odds AUC</th></tr></thead><tbody>' + aucRows + '</tbody></table>' +
       '<p><b>Verdicts</b> total each farm plan first: gas at the chain\u2019s midpoint rate over the plan\u2019s transactions, the campaign\u2019s hours, and the capital the plan holds (held, not spent). A launch is assumed to give ' + Math.round(D.model.pool_share * 100) + '% of its value to the farmer pool and one prepared wallet an expected 1/' + fmt.format(D.model.pool_wallets) + ' of that pool — an assumption, stated so a reader can redo the sum with their own. FARM when the expected value is at least ' + D.model.farm_ev_multiple + 'x the spend and the net clears ' + usd(D.model.farm_net_per_hour) + ' an hour; SKIP when the expected value does not cover the spend; MARGINAL between.</p>' +
+      '<p><b>Receipts and the weekly plan (radar-6)</b> change none of this. They are presentation, added over the unchanged radar-5 model: every row\u2019s detail view now carries a receipt — the full arithmetic chain behind its value, its odds and its verdict, computed from the same numbers the model used, so each column re-adds to the headline figure beside it — and the Weekly farm plan tab coordinates the ' + D.weekly_plan.farm_count + ' FARM campaigns into one start week on the basis stated there, its totals summed from the same per-step fields the plans already print. Same board, same values, same odds, same verdicts; only the accounting is new.</p>' +
       '<table class="mult"><tbody>' + flagLegend + '</tbody></table>' +
       '<p>The board also separates protocols whose token already trades from those still to come: ' + D.live_size + ' of the largest are on the Live peers tab, and the All ' + D.scanned + ' tab accounts for every protocol in the snapshot — ranked, live, or set aside with its reason. A protocol is pre-token when its record carries no CoinGecko id and no symbol — the snapshot records no token for it, which is not proof it has none. Wrapped, staked and bridged products of a token that already trades are set aside with the live tokens: their value already trades in substance. Model version ' + esc(D.model_version) + '.</p>' +
       '<table class="mult"><thead><tr><th>Category (context only)</th><th>Median multiple</th><th>Evidence</th></tr></thead><tbody>' + top + '</tbody></table></section>' +
@@ -281,17 +368,18 @@
       (cm ? ' The multiple is the market-wide median of ' + D.validation.peers + ' priced peers. This category\u2019s own median is ' + mult(cm.raw_median) + ' off ' + cm.peers + ' priced peers — printed as context; held-out tests found per-category multiples price worse than the market-wide one, so the board does not use them.' : ' The multiple is the market-wide median of ' + D.validation.peers + ' priced peers; this category has none of its own.') + '</p></div>' +
       '<h3 class="sec">Integrity — what its own record leaves doubtful</h3>' + flags +
       costing +
+      receiptHtml(r) +
       '<h3 class="sec">Farm plan — what to do before it launches</h3><ol class="plan">' + steps + '</ol>' +
       peerHtml + '</aside>';
   }
 
   function render() {
     var rows = state.tab === 'board' ? sorted(filtered()) : [];
-    var view = state.tab === 'board' ? spotlight() + boardTable(rows) : state.tab === 'live' ? liveTable() : universeTable();
+    var view = state.tab === 'board' ? spotlight() + boardTable(rows) : state.tab === 'live' ? liveTable() : state.tab === 'week' ? weeklyPlan() : universeTable();
     app.innerHTML = header() + toolbar() + '<div id="table">' + view + '</div>' + modelNotes();
     app.setAttribute('aria-busy', 'false');
     var count = document.getElementById('count');
-    if (count) count.textContent = state.tab === 'board' ? rows.length + ' of ' + D.board_size + ' protocols' : state.tab === 'live' ? D.live_size + ' live peers' : D.scanned + ' accounted for';
+    if (count) count.textContent = state.tab === 'board' ? rows.length + ' of ' + D.board_size + ' protocols' : state.tab === 'live' ? D.live_size + ' live peers' : state.tab === 'week' ? D.weekly_plan.farm_count + ' FARM campaigns, one start week' : D.scanned + ' accounted for';
     wire(rows);
     if (state.selected) {
       var r = rowBySlug[state.selected];
@@ -349,6 +437,7 @@
   if (hash.indexOf('#p=') === 0) state.selected = decodeURIComponent(hash.slice(3));
   if (hash === '#watchlist') state.watchOnly = true;
   if (hash === '#live') state.tab = 'live';
+  if (hash === '#week') state.tab = 'week';
   if (hash === '#all') state.tab = 'all';
   if (hash === '#farm') { state.verdict = 'FARM'; }
   if (hash === '#cleanfarm') { state.verdict = 'FARM'; state.cleanOnly = true; }

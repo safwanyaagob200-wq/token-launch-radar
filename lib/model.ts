@@ -90,7 +90,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-5 (validated global multiple, peer-record launch odds, costed verdicts, bootstrap rank ranges, odds AUC)';
+export const MODEL_VERSION = 'radar-6 (radar-5 model unchanged — validated global multiple, peer-record launch odds, costed verdicts, bootstrap rank ranges, odds AUC — plus per-row receipts and a weekly farm plan, presentation only)';
 
 export const MODEL = {
   shrink_k: 3,
@@ -189,6 +189,124 @@ export interface FarmStep {
 export interface RadarRow extends Omit<BoardRow, 'farm_steps'> {
   steps: FarmStep[];
   odds_cell: number;
+  receipt: Receipt;
+}
+
+/* ---------------- receipts and the weekly plan (radar-6, presentation) ----------------
+ *
+ * A receipt is the model's own arithmetic for one row, written out in
+ * full: every intermediate product behind the implied value, every
+ * peer-record rate behind the launch odds, and the whole farm-economics
+ * chain behind the verdict. It is computed from the same numbers the
+ * model itself used — full precision, money rounded to cents only at
+ * the line that prints it — and its final lines are the row's own
+ * headline figures, so a reader can re-add the receipt and land on
+ * exactly the numbers the board shows. It changes nothing: the board
+ * is built first, the receipt merely transcribes how each row got
+ * there. */
+
+export interface ReceiptValue {
+  tvl_usd: number;
+  global_multiple: number;
+  base_usd: number;
+  growth_pct: number;
+  growth_weight: number;
+  growth_multiplier: number;
+  after_growth_usd: number;
+  age_days: number | null;
+  maturity_multiplier: number;
+  after_maturity_usd: number;
+  chains_counted: number;
+  breadth_multiplier: number;
+  raw_usd: number;
+  cap_usd: number;
+  capped: boolean;
+  floored: boolean;
+  implied_value_usd: number;
+}
+
+export interface ReceiptOddsParent {
+  n: number;
+  launched: number;
+  rate: number;
+  shrunk: number;
+}
+
+export interface ReceiptOddsCell {
+  view: string;
+  n: number;
+  launched: number;
+  rate: number;
+  parent: string;
+  parent_shrunk: number;
+  shrunk: number;
+  weight: number;
+}
+
+export interface ReceiptOdds {
+  base_rate: number;
+  category_parent: ReceiptOddsParent;
+  tvl_parent: ReceiptOddsParent;
+  cells: ReceiptOddsCell[];
+  combined: number;
+  clamped: boolean;
+  launch_odds: number;
+  expected_value_usd: number;
+}
+
+export interface ReceiptFarm {
+  pool_share: number;
+  pool_wallets: number;
+  pool_usd: number;
+  per_wallet_usd: number;
+  ev_exact_usd: number;
+  farmer_ev_usd: number;
+  spend_usd: number;
+  hours: number;
+  capital_usd: number;
+  net_usd: number;
+  net_per_hour_usd: number;
+  ev_multiple: number | null;
+  ev_multiple_needed: number;
+  net_per_hour_needed: number;
+  label: Verdict['label'];
+}
+
+export interface Receipt {
+  value: ReceiptValue;
+  odds: ReceiptOdds;
+  farm: ReceiptFarm;
+}
+
+export interface WeeklyPlanEntry {
+  slug: string;
+  name: string;
+  rank: number;
+  net_per_hour_usd: number;
+  hours: number;
+  spend_usd: number;
+  capital_usd: number;
+}
+
+export interface WeeklyPlanDay {
+  day: number;
+  entries: WeeklyPlanEntry[];
+  hours: number;
+  spend_usd: number;
+  capital_usd: number;
+}
+
+export interface WeeklyPlan {
+  basis: string;
+  farm_count: number;
+  start_step_count: number;
+  days: WeeklyPlanDay[];
+  week_hours: number;
+  week_spend_usd: number;
+  week_capital_usd: number;
+  ongoing_hours: number;
+  ongoing_spend_usd: number;
+  ongoing_steps: { time: string; hours: number; spend_usd: number }[];
 }
 
 export interface LiveRow {
@@ -264,6 +382,7 @@ export interface RadarData {
   odds_validation: OddsValidation;
   flag_notes: Record<string, string>;
   rows: RadarRow[];
+  weekly_plan: WeeklyPlan;
   live: LiveRow[];
   universe: UniverseRow[];
 }
@@ -425,7 +544,7 @@ function score(
   asOf: string,
   t: Terms,
   categoryPeers: number,
-): { implied: number; parts: ModelParts; capped: boolean } {
+): { implied: number; parts: ModelParts; capped: boolean; receipt: ReceiptValue } {
   const g = growthOf(p);
   const growthMult = 1 + (g.pct / 100) * t.growthWeight;
   const age = ageDays(asOf, p.listed_at);
@@ -437,9 +556,31 @@ function score(
   const raw = p.tvl_usd * t.global * growthMult * maturityMult * breadthMult;
   const cap = Math.max(MODEL.min_value, MODEL.value_cap_x_tvl * p.tvl_usd);
   const implied = Math.round(Math.min(cap, Math.max(MODEL.min_value, raw)));
+  const base = p.tvl_usd * t.global;
+  const afterGrowth = base * growthMult;
+  const afterMaturity = afterGrowth * maturityMult;
   return {
     implied,
     capped: raw >= cap,
+    receipt: {
+      tvl_usd: p.tvl_usd,
+      global_multiple: t.global,
+      base_usd: round2(base),
+      growth_pct: g.pct,
+      growth_weight: t.growthWeight,
+      growth_multiplier: growthMult,
+      after_growth_usd: round2(afterGrowth),
+      age_days: age,
+      maturity_multiplier: maturityMult,
+      after_maturity_usd: round2(afterMaturity),
+      chains_counted: Math.min(Math.max(p.chains.length - 1, 0), MODEL.breadth_max_extra),
+      breadth_multiplier: breadthMult,
+      raw_usd: round2(raw),
+      cap_usd: cap,
+      capped: raw >= cap,
+      floored: raw < MODEL.min_value,
+      implied_value_usd: implied,
+    },
     parts: {
       global_multiple: t.global,
       category_peers: categoryPeers,
@@ -726,7 +867,7 @@ function shrinkRate(n: number, rate: number, prior: number, k: number): number {
  *  directions — 0.658 / 0.647 against 0.724 / 0.751 — so the
  *  hierarchy no longer sets the odds; the validation panel prints
  *  the winning form's halves. */
-export function launchOdds(p: SnapshotProtocol, ctx: OddsContext): { odds: number; cell: number } {
+export function launchOdds(p: SnapshotProtocol, ctx: OddsContext): { odds: number; cell: number; receipt: ReceiptOdds } {
   const ck = p.category ?? '(uncategorised)';
   const cat = ctx.byCat.get(ck) ?? [];
   const rCat = shrinkRate(cat.length, launchRate(cat), ctx.base, MODEL.odds_k_parent);
@@ -734,22 +875,49 @@ export function launchOdds(p: SnapshotProtocol, ctx: OddsContext): { odds: numbe
   const tvlRows = ctx.byTvl.get(band) ?? [];
   const rTvl = shrinkRate(tvlRows.length, launchRate(tvlRows), ctx.base, MODEL.odds_k_parent);
   const ab = ageBand(ctx.asOf, p);
-  const cells: { rows: SnapshotProtocol[]; parent: number }[] = [
-    { rows: ctx.protocols.filter((q) => q !== p && (q.category ?? '(uncategorised)') === ck && tvlBand(q.tvl_usd) === band), parent: rCat },
-    { rows: ctx.protocols.filter((q) => q !== p && (q.category ?? '(uncategorised)') === ck && ageBand(ctx.asOf, q) === ab), parent: rCat },
-    { rows: ctx.protocols.filter((q) => q !== p && tvlBand(q.tvl_usd) === band && ageBand(ctx.asOf, q) === ab), parent: rTvl },
+  const cellDefs: { view: string; rows: SnapshotProtocol[]; parent: string; parentRate: number }[] = [
+    { view: `category \u00d7 TVL band (${ck} \u00d7 ${band})`, rows: ctx.protocols.filter((q) => q !== p && (q.category ?? '(uncategorised)') === ck && tvlBand(q.tvl_usd) === band), parent: 'category rate', parentRate: rCat },
+    { view: `category \u00d7 age band (${ck} \u00d7 ${ab})`, rows: ctx.protocols.filter((q) => q !== p && (q.category ?? '(uncategorised)') === ck && ageBand(ctx.asOf, q) === ab), parent: 'category rate', parentRate: rCat },
+    { view: `TVL band \u00d7 age band (${band} \u00d7 ${ab})`, rows: ctx.protocols.filter((q) => q !== p && tvlBand(q.tvl_usd) === band && ageBand(ctx.asOf, q) === ab), parent: 'TVL-band rate', parentRate: rTvl },
   ];
   let num = 0;
   let den = 0;
   let cell = 0;
-  for (const c of cells) {
-    const r = shrinkRate(c.rows.length, launchRate(c.rows), c.parent, MODEL.odds_k_cell);
+  const cellReceipts: ReceiptOddsCell[] = [];
+  for (const c of cellDefs) {
+    const launched = c.rows.filter(recordsToken).length;
+    const r = shrinkRate(c.rows.length, launchRate(c.rows), c.parentRate, MODEL.odds_k_cell);
     const w = c.rows.length + MODEL.odds_k_cell;
     num += w * r;
     den += w;
     cell += c.rows.length;
+    cellReceipts.push({
+      view: c.view,
+      n: c.rows.length,
+      launched,
+      rate: c.rows.length > 0 ? launched / c.rows.length : 0,
+      parent: c.parent,
+      parent_shrunk: c.parentRate,
+      shrunk: r,
+      weight: w,
+    });
   }
-  return { odds: clampOdds(den > 0 ? num / den : ctx.base), cell };
+  const combined = den > 0 ? num / den : ctx.base;
+  const odds = clampOdds(combined);
+  return {
+    odds,
+    cell,
+    receipt: {
+      base_rate: ctx.base,
+      category_parent: { n: cat.length, launched: cat.filter(recordsToken).length, rate: launchRate(cat), shrunk: rCat },
+      tvl_parent: { n: tvlRows.length, launched: tvlRows.filter(recordsToken).length, rate: launchRate(tvlRows), shrunk: rTvl },
+      cells: cellReceipts,
+      combined,
+      clamped: combined < MODEL.odds_floor || combined > MODEL.odds_cap,
+      launch_odds: odds,
+      expected_value_usd: 0,
+    },
+  };
 }
 
 function clampOdds(x: number): number {
@@ -1113,19 +1281,40 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const cells = new Map<string, number>();
   const scored = [...chosen.values()].map((p) => {
     const peers = catPeers.get(p.category ?? '(uncategorised)') ?? 0;
-    const { implied, parts, capped } = score(p, snapshot.as_of, scoreTerms, peers);
-    const { odds, cell } = launchOdds(p, oddsCtx);
+    const { implied, parts, capped, receipt: valueReceipt } = score(p, snapshot.as_of, scoreTerms, peers);
+    const { odds, cell, receipt: oddsReceipt } = launchOdds(p, oddsCtx);
     cells.set(p.slug, cell);
     const plan = farmPlan(p);
     plans.set(p.slug, plan);
+    const verdict = verdictFor(implied, odds, plan);
+    const expected = Math.round(implied * odds);
+    oddsReceipt.expected_value_usd = expected;
+    const farmReceipt: ReceiptFarm = {
+      pool_share: MODEL.pool_share,
+      pool_wallets: MODEL.pool_wallets,
+      pool_usd: round2(implied * MODEL.pool_share),
+      per_wallet_usd: round2((implied * MODEL.pool_share) / MODEL.pool_wallets),
+      ev_exact_usd: round2(implied * odds * (MODEL.pool_share / MODEL.pool_wallets)),
+      farmer_ev_usd: verdict.farmer_ev_usd,
+      spend_usd: verdict.spend_usd,
+      hours: verdict.hours,
+      capital_usd: verdict.capital_usd,
+      net_usd: round2(verdict.farmer_ev_usd - verdict.spend_usd),
+      net_per_hour_usd: verdict.net_per_hour_usd,
+      ev_multiple: verdict.spend_usd > 0 ? round2(verdict.farmer_ev_usd / verdict.spend_usd) : null,
+      ev_multiple_needed: MODEL.farm_ev_multiple,
+      net_per_hour_needed: MODEL.farm_net_per_hour,
+      label: verdict.label,
+    };
     return {
       p,
       implied,
       parts,
       flags: integrityFlags(p, parts, capped),
       odds,
-      expected: Math.round(implied * odds),
-      verdict: verdictFor(implied, odds, plan),
+      expected,
+      verdict,
+      receipt: { value: valueReceipt, odds: oddsReceipt, farm: farmReceipt },
     };
   });
   scored.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
@@ -1192,6 +1381,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       reason: setAsideReason(p) ?? 'outside the board\u2019s rules',
     };
   });
+  const receiptBySlug = new Map(scored.map((s) => [s.p.slug, s.receipt] as const));
+  const radarRows: RadarRow[] = board.map((r) => {
+    const { farm_steps, ...rest } = r;
+    return { ...rest, steps: plans.get(r.slug)!, odds_cell: cells.get(r.slug)!, receipt: receiptBySlug.get(r.slug)! };
+  });
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -1208,14 +1402,77 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     validation,
     odds_validation: oddsValidation,
     flag_notes: FLAG_NOTES,
-    rows: board.map((r) => {
-      const { farm_steps, ...rest } = r;
-      return { ...rest, steps: plans.get(r.slug)!, odds_cell: cells.get(r.slug)! };
-    }),
+    rows: radarRows,
+    weekly_plan: buildWeeklyPlan(radarRows),
     live,
     universe,
   };
   return { board, radar };
+}
+
+/** The weekly farm plan (radar-6, presentation): the FARM rows'
+ *  campaigns, coordinated into one start week. Every farm plan opens
+ *  with the same three one-time steps — research, wallet setup, first
+ *  allocation — so the start week schedules exactly those, for every
+ *  FARM protocol, sequenced by the verdict's own net $/h (highest
+ *  first, board rank breaking ties) and dealt evenly across the seven
+ *  days. The remaining steps are each campaign's ongoing rhythm —
+ *  spread over a month, a quarter, the following weeks — so they are
+ *  totalled separately below the week, not squeezed into it. Every
+ *  figure is a sum of the per-row step fields the dashboard already
+ *  prints, rounded to cents at each total, so the week re-adds to the
+ *  rows exactly. */
+export function buildWeeklyPlan(rows: RadarRow[]): WeeklyPlan {
+  const START_STEPS = 3;
+  const farm = rows
+    .filter((r) => r.verdict.label === 'FARM')
+    .sort((a, b) => b.verdict.net_per_hour_usd - a.verdict.net_per_hour_usd || a.rank - b.rank);
+  const perDay = Math.max(1, Math.ceil(farm.length / 7));
+  const days: WeeklyPlanDay[] = [];
+  for (let d = 0; d < 7; d++) {
+    const entries: WeeklyPlanEntry[] = farm.slice(d * perDay, (d + 1) * perDay).map((r) => {
+      const start = r.steps.slice(0, START_STEPS);
+      return {
+        slug: r.slug,
+        name: r.name,
+        rank: r.rank,
+        net_per_hour_usd: r.verdict.net_per_hour_usd,
+        hours: round2(start.reduce((s, x) => s + x.hours, 0)),
+        spend_usd: round2(start.reduce((s, x) => s + x.spend_usd, 0)),
+        capital_usd: start.reduce((s, x) => s + x.capital_usd, 0),
+      };
+    });
+    days.push({
+      day: d + 1,
+      entries,
+      hours: round2(entries.reduce((s, e) => s + e.hours, 0)),
+      spend_usd: round2(entries.reduce((s, e) => s + e.spend_usd, 0)),
+      capital_usd: entries.reduce((s, e) => s + e.capital_usd, 0),
+    });
+  }
+  const ongoingSteps: WeeklyPlan['ongoing_steps'] = [];
+  if (farm.length > 0) {
+    for (let i = START_STEPS; i < farm[0]!.steps.length; i++) {
+      ongoingSteps.push({
+        time: farm[0]!.steps[i]!.time,
+        hours: round2(farm.reduce((s, r) => s + (r.steps[i]?.hours ?? 0), 0)),
+        spend_usd: round2(farm.reduce((s, r) => s + (r.steps[i]?.spend_usd ?? 0), 0)),
+      });
+    }
+  }
+  return {
+    basis:
+      'The start week: every FARM campaign is begun this week, with its three one-time opening steps (research, wallet setup, first allocation), sequenced by net $/h, highest first, and dealt evenly across the seven days. The plans\u2019 later steps are an ongoing rhythm spread over the following weeks and months; they are totalled separately under the week, not scheduled into it.',
+    farm_count: farm.length,
+    start_step_count: START_STEPS,
+    days,
+    week_hours: round2(days.reduce((s, d) => s + d.hours, 0)),
+    week_spend_usd: round2(days.reduce((s, d) => s + d.spend_usd, 0)),
+    week_capital_usd: days.reduce((s, d) => s + d.capital_usd, 0),
+    ongoing_hours: round2(ongoingSteps.reduce((s, x) => s + x.hours, 0)),
+    ongoing_spend_usd: round2(ongoingSteps.reduce((s, x) => s + x.spend_usd, 0)),
+    ongoing_steps: ongoingSteps,
+  };
 }
 
 const KNOWN_FLAGS = new Set(Object.keys(FLAG_NOTES));

@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/safwanyaagob200-wq/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 198 pre-token protocols by an implied token value fitted and held-out-tested on the snapshot's own priced peers — and, for every row, adds the odds the token launches (peer-record odds with a split-sample AUC of 0.737, printed on the cover), a bootstrap rank range drawn from the value model's own residuals, a costed farm verdict with a net-per-hour figure, and integrity flags read from the row's own record. Every one of the 758 protocols is accounted for: ranked, already carrying a token, or set aside with the reason named.
+A token launch radar for make.fun's "Build the best token launch radar" bounty. It reads the sealed DefiLlama snapshot of 758 protocols, ranks all 198 pre-token protocols by an implied token value fitted and held-out-tested on the snapshot's own priced peers — and, for every row, adds the odds the token launches (peer-record odds with a split-sample AUC of 0.737, printed on the cover), a bootstrap rank range drawn from the value model's own residuals, a costed farm verdict with a net-per-hour figure, and integrity flags read from the row's own record. Every one of the 758 protocols is accounted for: ranked, already carrying a token, or set aside with the reason named. Radar-6 adds two presentation layers over the unchanged model: a per-row receipt that writes out the full arithmetic behind every row and ties to the cent, and a weekly farm plan that coordinates all 49 FARM campaigns into one start week.
 
 ## Run it
 
@@ -115,6 +115,38 @@ value model, the rank ranges and the board's order are unchanged from
 radar-4 — only the odds, the expected values they feed, and the
 verdicts computed from them moved.
 
+## Radar-6: receipts and a weekly farm plan (presentation only)
+
+The radar-5 model is untouched — same board order, implied values,
+rank ranges, launch odds (AUC 0.737) and verdicts (49 / 76 / 73),
+verified by rebuilding radar-5 and diffing: board.json is byte-for-byte
+identical. Two accounting layers were added over it:
+
+- **Per-row receipt.** Every row's detail view now carries a receipt:
+  the full arithmetic chain behind that row — TVL x global multiple x
+  growth x maturity x breadth with every intermediate product, the
+  three peer-record views and their parent rates behind the odds, and
+  the farm chain (pool, one wallet's share, expected value, plan spend
+  and hours, net and net-per-hour, and the verdict rule applied). The
+  receipt is computed in lib/model.ts from the same full-precision
+  numbers the model itself used, with money rounded to cents only at
+  the line that prints it; its final lines are the row's headline
+  figures, so re-adding a receipt lands on exactly the numbers the
+  board shows.
+- **Weekly farm plan.** A new dashboard tab coordinates the 49 FARM
+  campaigns into one start week. Its basis is stated in the tab: every
+  campaign is begun in the same week with its three one-time opening
+  steps (research, wallet setup, first allocation), sequenced by the
+  verdict's net $/h, highest first, dealt evenly across the seven days
+  (seven campaigns a day). The plans' later steps are an ongoing rhythm
+  spread over the following weeks and months, so they are totalled
+  separately under the week rather than squeezed into it. Every figure
+  is a sum of the per-row step fields the dashboard already prints —
+  start week: 65.17 h, $120.75 spend, $30,450 capital held; ongoing
+  rhythm: 200.90 h, $422.68 — so the week re-adds to the rows exactly.
+  No new budget or hour assumption was invented; the plan reuses the
+  farm economics already stated above.
+
 ## Launch odds
 
 55% of the snapshot's 758 protocols already record a token. Each row's
@@ -153,8 +185,10 @@ A static page with no network calls: the ranked board (sortable by implied
 value, odds and net-per-hour; filterable by category, chain, watchlist,
 verdict and clean data; full-text search) with a bootstrap likely range
 under every rank, top-3 spotlight cards, a detail drawer per protocol with
-the odds, the model's arithmetic line by line, the integrity strip, the
-verdict's costing and a concrete farm plan, a live-peers view showing the
+the odds, the model's arithmetic line by line, a receipt tying every
+figure on the row out to the cent, the integrity strip, the
+verdict's costing and a concrete farm plan, a weekly farm plan tab
+coordinating every FARM campaign into one start week, a live-peers view showing the
 tokenised protocols the model is fitted on, a "Model & validation" panel
 publishing the held-out tests, the rank-range method and the launch odds'
 split-sample AUC, and a ledger tab accounting for all 758 protocols with
@@ -167,10 +201,11 @@ their dispositions and reasons.
   self-check over the board and the universe ledger.
 - `lib/model.ts` — the valuation model, the held-out validation, launch
   odds, integrity flags, the costed farm playbooks and verdicts, the
-  full-universe ledger and the gate self-check.
+  per-row receipts, the weekly farm plan, the full-universe ledger and
+  the gate self-check.
 - `dashboard/` — the page (index.html, app.css, app.js).
-- `screenshots/` — the board, a detail view, the clean-FARM filter and the
-  validation panel.
+- `screenshots/` — the board, a detail view open at its receipt, the
+  clean-FARM filter and the weekly farm plan.
 - `vendor/makefun-board.ts` — the kit's dossier library, byte for byte.
 - `.makefun/owner.json` — wallet claim file (@safwan-yaagob).
 
